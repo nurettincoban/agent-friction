@@ -551,11 +551,17 @@ def test_port_and_disk_failures_get_their_own_words() -> None:
 
 
 def test_a_command_humans_keep_stopping_is_about_the_command() -> None:
-    stops = [finding(signals.USER_INTERRUPT, f"s{i}") for i in range(3)]
+    stops = [finding(signals.USER_INTERRUPT, f"s{i}", running="1") for i in range(3)]
     (rec,) = recommend.recommend(model.COMMAND, "npm run e2e", stops, None)
     assert rec["id"] == "clarify-before-acting"
     assert rec["title"] == "Say when agents should run `npm run e2e`"
-    assert "Humans stopped `npm run e2e` while it was running 3 times in 3" in str(rec["detail"])
+    assert "Humans stopped the agent while it was running `npm run e2e` 3 times in" in str(
+        rec["detail"]
+    )
+    # it had finished when they cut in: nobody stopped the command
+    done = [finding(signals.USER_INTERRUPT, f"s{i}") for i in range(3)]
+    (rec,) = recommend.recommend(model.COMMAND, "npm run e2e", done, None)
+    assert "stopped the agent right after running `npm run e2e`" in str(rec["detail"])
     (on_file,) = recommend.recommend(model.FILE, "a.py", stops, FileFacts(True, 10))
     assert on_file["title"] == "Tell agents what to check before acting here"
 

@@ -88,6 +88,8 @@ class Event:
     path: str | None = None
     command: str | None = None
     pattern: str | None = None
+    #: tool_call that launches a subagent: the type asked for ("Explore"), if it says.
+    agent_type: str = ""
     read_range: str = ""
     edits: tuple[tuple[str, str], ...] = ()  # (digest(old), digest(new)) pairs
     #: Those of ``edits`` that only added text (the old text survives inside the new) or

@@ -76,6 +76,16 @@ def corrections_phrase(totals: dict[str, Any]) -> str:
     return plural(int(totals.get("corrections", 0) or 0), "human correction")
 
 
+def corrections_note(result: dict[str, Any]) -> str | None:
+    """What the correction count leaves out, wherever there was something to count."""
+    if not int(result.get("totals", {}).get("human_messages", 0) or 0):
+        return None
+    return (
+        "Human corrections are counted only when plainly worded, in English: the number is a "
+        "minimum."
+    )
+
+
 def fmt_count(n: int) -> str:
     """A token count compactly: ``950``, ``6.2k``, ``79k``, ``1.2M``."""
     # Round half up (not Python's half-to-even), so this matches the HTML report. A count

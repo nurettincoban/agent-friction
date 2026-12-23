@@ -92,3 +92,4 @@ Where the tokens went
 ● high ◐ medium ○ low confidence · drill in: agent-friction show <path> · full map: --format html -o map.html
 Per-row time and tokens can overlap (one stall can involve a file and a command); n/a means the evidence carries no time estimate; the total counts each minute and each response once.
 Not counted: 1 failed run of normal work (the agent fixed the failure, or was only waiting and polled until it passed; ~6s of run time).
+Human corrections are counted only when plainly worded, in English: the number is a minimum.

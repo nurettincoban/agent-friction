@@ -269,6 +269,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 32px; }
     notCounted.push((notCounted.length ? "Also not" : "Not") + " counted: " +
       plural(t.untimed_sessions_excluded, "session") + " with no timestamps, which cannot be placed in this time window.");
   }
+  if (R.corrections_note) notCounted.push(R.corrections_note);
   if (notCounted.length) {
     document.getElementById("stats").insertAdjacentElement("afterend", el("p", { class: "sub" }, notCounted.join(" ")));
   }

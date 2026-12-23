@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from agent_friction.attribution import inner_key
 from agent_friction.report._common import all_items, fmt_count, fmt_minutes, plural
 
 STATUSES = (
@@ -51,6 +52,9 @@ class Change:
     replacement_sessions: int = 0
     replacement_events: int = 0
     guardrail_hits: int = 0  # after-scan events that were a hook or deny rule holding
+    renamed_to: str | None = None  # the same tool under another launcher, failing afterwards
+    before_sessions: int = 0  # all sessions of the before scan
+    after_sessions: int = 0  # all sessions of the after scan
 
     @property
     def before_rate(self) -> float | None:
@@ -84,6 +88,7 @@ class Change:
             "replacement_sessions": self.replacement_sessions,
             "replacement_events": self.replacement_events,
             "guardrail_hits": self.guardrail_hits,
+            "renamed_to": self.renamed_to,
         }
 
 
@@ -107,6 +112,16 @@ def _exposure(result: dict[str, Any], kind: str, path: str, item: dict[str, Any]
         table = exposure.get(kind)
         return int(table.get(path, 0)) if isinstance(table, dict) else 0
     return int(result.get("totals", {}).get("sessions", 0))
+
+
+def _sessions(result: dict[str, Any]) -> int:
+    return max(int(result.get("totals", {}).get("sessions", 0) or 0), 1)
+
+
+def _bare(key: str) -> str:
+    """The tool a key runs, whatever launches it: ``pytest`` for ``uv run pytest`` and
+    ``python -m pytest``."""
+    return re.sub(r"^python -m ", "", inner_key(key.split(" (", 1)[0]))
 
 
 def _replacement(item: dict[str, Any] | None) -> str | None:
@@ -204,6 +219,41 @@ def compare(
                 and (br is None or r_rate < br)
             ):
                 status, replaced_by = "replaced", substitute
+        # Agents now run what was advised and the old command is typed in few sessions, where
+        # it fails as before: per session that touched it nothing moved, per session of
+        # work most of the friction is gone.
+        advised = _replacement(b) if status in ("unchanged", "too-little-data") else None
+        if advised is not None and a is not None:
+            r_item = ai.get(("command", advised))
+            ran = _exposure(after, "command", advised, r_item)
+            b_all, a_all = _sessions(before), _sessions(after)
+            b_share, a_share = b_events / b_all, a_events / a_all
+            if (
+                ran > a_exp
+                and min(b_all, a_all) >= min_exposure
+                and b_share - a_share >= threshold * b_share
+                and b_share * a_all - a_events >= min_events
+            ):
+                status, replaced_by, r_sessions = "improved", advised, ran
+                r_events = int(r_item.get("events", 0)) if r_item is not None else 0
+        renamed_to = None
+        if status == "replaced":
+            # `pytest` gone and `python -m pytest` failing in its place is the old problem
+            # under another name, however well the advised command does.
+            renamed_to = next(
+                (
+                    p
+                    for (k, p), item in sorted(ai.items())
+                    if k == "command"
+                    and p not in (path, replaced_by)
+                    and _bare(p) == _bare(path)
+                    and int(item.get("events", 0)) >= min_events
+                    and int((bi.get((k, p)) or {}).get("events", 0)) < int(item["events"])
+                ),
+                None,
+            )
+            if renamed_to is not None:
+                status, replaced_by = "inactive", None
         changes.append(
             Change(
                 kind=kind,
@@ -219,6 +269,9 @@ def compare(
                 replacement_sessions=r_sessions if replaced_by else 0,
                 replacement_events=r_events if replaced_by else 0,
                 guardrail_hits=a_guard,
+                renamed_to=renamed_to,
+                before_sessions=_sessions(before),
+                after_sessions=_sessions(after),
             )
         )
     order = {s: i for i, s in enumerate(STATUSES)}
@@ -335,7 +388,20 @@ def render_compare(
                 f" {c.after_events}/{c.after_exposure}), score {c.before_score:.1f} →"
                 f" {c.after_score:.1f}"
             )
-            if c.replaced_by:
+            if c.renamed_to:
+                body = (
+                    f"not run afterwards under this name, but `{c.renamed_to}` was, and it"
+                    f" failed (before: {c.before_events}/{c.before_exposure}, score"
+                    f" {c.before_score:.1f})"
+                )
+            if c.replaced_by and c.status == "improved":
+                body = (
+                    f"{plural(c.after_events, 'friction event')} in"
+                    f" {plural(c.after_sessions, 'session')}, down from {c.before_events} in"
+                    f" {c.before_sessions}; the advised `{c.replaced_by}` ran in"
+                    f" {plural(c.replacement_sessions, 'session')}"
+                )
+            elif c.replaced_by:
                 body = (
                     f"not run afterwards; `{c.replaced_by}` ran in"
                     f" {plural(c.replacement_sessions, 'session')} with"

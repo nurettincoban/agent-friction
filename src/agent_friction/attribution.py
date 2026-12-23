@@ -294,7 +294,7 @@ SUBCOMMAND_TOOLS = frozenset(
     {"git", "npm", "pnpm", "yarn", "bun", "npx", "uv", "uvx", "cargo", "go", "make", "docker"}
     | {"ruff"}
     | {"podman", "kubectl", "helm", "poetry", "pip", "pip3", "pipx", "pipenv", "pdm", "hatch"}
-    | {"rye", "gh", "glab", "dotnet", "gradle", "gradlew", "mvn", "bazel", "rake"}
+    | {"rye", "gh", "glab", "dotnet", "gradle", "gradlew", "mvn", "mvnw", "bazel", "rake"}
     | {"bundle", "composer", "terraform", "nx", "turbo", "just", "task", "invoke", "deno"}
     | {"brew", "apt", "apt-get", "conda", "mamba", "rustup", "swift", "flutter", "dart", "mix"}
     | {"lerna", "alembic", "flask", "rails", "django-admin", "wrangler", "vercel", "supabase"}
@@ -326,6 +326,8 @@ CONTINUING_SUBCOMMANDS: dict[str, frozenset[str]] = {
     "glab": frozenset({"mr", "issue", "repo", "ci"}),
     "git": frozenset({"stash", "remote", "worktree", "submodule"}),
 }
+_GRADLE_VALUES = frozenset({"-p", "--project-dir", "-b", "--build-file", "-c", "-I", "-g", "-x"})
+_MAVEN_VALUES = frozenset({"-f", "--file", "-pl", "--projects", "-s", "--settings", "-P", "-T"})
 #: Options of subcommand tools that take a value, skipped together with it
 #: (``git -C /repo commit`` is ``git commit``). ``*`` applies to every tool.
 VALUE_OPTIONS: dict[str, frozenset[str]] = {
@@ -350,9 +352,10 @@ VALUE_OPTIONS: dict[str, frozenset[str]] = {
     "nox": frozenset({"-s", "--session", "-f", "--noxfile", "-p", "--python"}),
     "bundle": frozenset({"--gemfile"}),
     "bazel": frozenset({"--output_base", "--bazelrc"}),
-    "gradle": frozenset({"-p", "--project-dir", "-b", "--build-file", "-c", "-I", "-g"}),
-    "gradlew": frozenset({"-p", "--project-dir", "-b", "--build-file", "-c", "-I", "-g"}),
-    "mvn": frozenset({"-f", "--file", "-pl", "--projects", "-s", "--settings", "-P", "-T"}),
+    "gradle": _GRADLE_VALUES,
+    "gradlew": _GRADLE_VALUES,
+    "mvn": _MAVEN_VALUES,
+    "mvnw": _MAVEN_VALUES,
     "dotnet": frozenset({"--project", "-p", "-c", "--configuration", "-f", "--framework"}),
     "docker": frozenset({"--context", "-H", "--host", "-c", "-l", "--log-level", "--config"})
     | {"--project-name", "--project-directory", "--env-file", "--profile", "--file"},
@@ -452,6 +455,10 @@ _SUBCOMMAND_RE = re.compile(r"^[a-z][a-z0-9:_-]*$")
 #: Tools whose first argument is a target the project defines, and how such a name looks.
 TARGET_TOOLS = frozenset({"make", "gmake", "just", "task", "rake", "nox", "tox", "invoke"})
 _TARGET_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9:_.-]*$")
+#: Build tools whose tasks are camelCase names, perhaps in a subproject: ``spotlessCheck``,
+#: ``:app:integrationTest``.
+_TASK_TOOLS = frozenset({"gradle", "gradlew"})
+_TASK_RE = re.compile(r"^:?[a-z][A-Za-z0-9_-]*(?::[a-z][A-Za-z0-9_-]*)*$")
 _NUMERIC_RE = re.compile(r"^[-+]?[\d.,:]+[a-z%]{0,2}$", re.I)
 # ``py`` is the Windows launcher: `py -m pytest` is `python -m pytest`
 _PYTHON_RE = re.compile(r"^(?:(?:python|pypy)[\d.]*|py)$")
@@ -1034,6 +1041,8 @@ def _raw_key(words: Sequence[str]) -> str:
     parts = [program]
     if rest and base in TARGET_TOOLS and _TARGET_RE.match(rest[0]):
         parts.append(rest[0])  # ``make deploy-ZebraCustomer``: targets are names in any case
+    elif rest and base in _TASK_TOOLS and _TASK_RE.match(rest[0]):
+        parts.append(rest[0])  # ``./gradlew spotlessCheck`` is not ``./gradlew test``
     elif rest and _SUBCOMMAND_RE.match(rest[0]):
         parts.append(rest[0])
         if base == "yarn" and rest[0] == "workspace" and len(rest) > 2:
@@ -1829,6 +1838,78 @@ def is_replacement(failed: str, other: str) -> bool:
     )
 
 
+#: The project's own launcher for a build tool, or the tool's new name: what to type where
+#: the bare program is not installed.
+_WRAPPED_BY = {
+    "gradle": ("gradlew", "./gradlew"),
+    "mvn": ("mvnw", "./mvnw"),
+    "docker-compose": ("docker compose", "docker compose"),
+    "podman-compose": ("podman compose", "podman compose"),
+}
+
+
+def wrapper_for(failed: str, other: str) -> str:
+    """How to type ``failed``'s program where only ``other`` runs: ``./gradlew`` for
+    ``gradle``, ``docker compose`` for ``docker-compose``; ``""`` if they are no such pair."""
+    program = failed.split()[0] if failed else ""
+    key, typed = _WRAPPED_BY.get(program, ("", ""))
+    return typed if key and (other == key or other.startswith(key + " ")) else ""
+
+
+#: Words of a test command that say which tests: another word is another suite.
+_SUITE_WORDS = {
+    "e2e": "e2e",
+    "playwright": "e2e",
+    "cypress": "e2e",
+    "integration": "integration",
+    "unit": "unit",
+    "smoke": "smoke",
+    "acceptance": "acceptance",
+    "contract": "contract",
+}
+_CHECK_ROLES = frozenset({"lint", "typecheck", "format"})
+
+
+def _suite(key: str) -> frozenset[str]:
+    words = re.split(r"[^a-z0-9]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", key).lower())
+    return frozenset(_SUITE_WORDS[w] for w in words if w in _SUITE_WORDS)
+
+
+def does_same_job(failed: str, other: str) -> bool:
+    """Is ``other`` passing good news about ``failed``, good enough to recommend it?
+
+    Stricter than :func:`is_replacement`, which only asks whether two commands are of
+    one kind. ``go vet`` is no stand-in for a ``make lint`` that lacks its linter, and
+    ``npm test`` none for ``npm run test:e2e``: they check less, and passing says so
+    little that advising them would hide the failure.
+    """
+    if not is_replacement(failed, other):
+        return False
+    was, now = inner_key(failed), inner_key(other)
+    if was == now:
+        return True
+    role = command_role(failed)
+    if role == "test":
+        return _suite(failed) == _suite(other)
+    if role in _CHECK_ROLES:
+        # A checker by name is answered by itself or by a wrapper that runs it
+        # (``make lint``); a wrapper only by another wrapper of the same name.
+        tool, target = _checker(now), _checker(was)
+        return not tool or tool == target
+    return True
+
+
+def _checker(key: str) -> str:
+    """The checking tool a key names (``eslint``, ``vet``); ``""`` for a wrapper's target."""
+    for word in _key_words(key):
+        if word not in _GENERIC_CHECKS and any(word in ROLE_WORDS[r] for r in _CHECK_ROLES):
+            return word
+    return ""
+
+
+_GENERIC_CHECKS = frozenset({"lint", "typecheck", "type-check", "types", "format", "fmt"})
+
+
 # ---- keys without free-form names (include_excerpts=False) -------------------------------
 
 #: Subcommands and target names that say nothing about a particular project.
@@ -2064,6 +2145,11 @@ CODEMOD_PROGRAMS = frozenset(
     | {"2to3", "libcst", "ast-grep", "sg", "semgrep", "rector", "ts-morph", "fastmod", "gofix"}
     | {"unimport", "add-trailing-comma", "docformatter", "yapf", "dprint", "taplo"}
 )
+#: PowerShell cmdlets that write, move or remove the files they are pointed at.
+_WRITING_CMDLETS = frozenset(
+    {"Set-Content", "Add-Content", "Out-File", "Tee-Object", "Clear-Content", "New-Item"}
+    | {"Copy-Item", "Move-Item", "Remove-Item", "Rename-Item"}
+)
 #: File commands that change the tree when pointed at project files.
 _TREE_PROGRAMS = frozenset({"mv", "cp", "rm", "ln", "install", "rsync", "unzip", "tar", "truncate"})
 _GIT_TREE_KEYS = frozenset({"git mv", "git rm", "git clean"})
@@ -2105,6 +2191,12 @@ def is_shell_edit(parsed: ParsedCommand, command: str) -> bool:
         if program in ("sed", "gsed") and any(a == "--in-place" or a[:2] == "-i" for a in args):
             return True
         if program == "perl" and any(re.match(r"^-[a-z0-9]*i", a) for a in args):
+            return True
+        if program in _WRITING_CMDLETS and any(
+            _is_source_target(a) and ("." in a or "/" in a or "\\" in a)
+            for a in args
+            if a[:1] not in ("-", "$")
+        ):
             return True
         if program == "patch" or step.key in _GIT_REWRITES:
             return True
@@ -2175,7 +2267,43 @@ def setup_label(step: Step) -> str:
                 break
     if label.split()[-1] == "up" and {"-d", "--detach"} & set(step.args):
         label += " -d"
-    return label
+    return label + _named_packages(step, label)
+
+
+#: Installers that add the packages named after the verb: which ones is what the step does.
+_PACKAGE_ADDERS = frozenset(
+    {"npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "poetry", "pdm", "cargo", "go", "gem"}
+    | {"composer", "brew", "apt", "apt-get", "conda", "mamba", "pipx"}
+)
+_ADD_WORDS = frozenset({"install", "i", "add", "require", "get"})
+_PACKAGE_RE = re.compile(
+    r"^@?[A-Za-z][\w.-]*(?:/[\w.-]+)*(?:\[[\w,-]+\])?(?:[@=<>~^!]+[\w.*^~-]+)?$"
+)
+MAX_NAMED_PACKAGES = 3
+
+
+def _named_packages(step: Step, label: str) -> str:
+    """`` lodash`` for ``npm install lodash``: without the name the advice would be to run
+    a bare ``npm install``, which is another command and did not help."""
+    words = [w.rsplit("/", 1)[-1] for w in label.split()]
+    if not _PACKAGE_ADDERS & set(words) or words[-1] not in _ADD_WORDS:
+        return ""
+    if words[-1] not in step.args:
+        return ""
+    names: list[str] = []
+    skip = False
+    for arg in step.args[step.args.index(words[-1]) + 1 :]:
+        if skip:
+            skip = False
+        elif arg in ("-r", "--requirement", "-c", "--constraint", "-e", "--editable"):
+            return ""  # from a file: `pip install -r requirements.txt`
+        elif arg in ("--prefix", "--filter", "-F", "-w", "--workspace", "-C", "--dir", "--group"):
+            skip = True
+        elif arg[:1] != "-":
+            if not _PACKAGE_RE.match(arg):
+                return ""
+            names.append(arg)
+    return " " + " ".join(names[:MAX_NAMED_PACKAGES]) if names else ""
 
 
 _ENV_FILE_RE = re.compile(r"^\.env(?:\..+)?$|\.local(?:\.\w+)?$")

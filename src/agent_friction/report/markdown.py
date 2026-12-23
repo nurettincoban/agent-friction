@@ -15,6 +15,7 @@ from agent_friction.report._common import (
     TOKENS_NOTE,
     agent_tool_rules,
     collect_recommendations,
+    corrections_note,
     corrections_phrase,
     cost_line,
     cost_shape_note,
@@ -253,9 +254,9 @@ def render_markdown(result: dict[str, Any], *, top: int = 10) -> str:
         out += _unattributed(result)
         out += _repo_section(result)
         out += _cost_shape_section(result)
-        note = dropped_note(result)
-        if note:
-            out += [f"_{note}_", ""]
+        for note in (dropped_note(result), corrections_note(result)):
+            if note:
+                out += [f"_{note}_", ""]
         return "\n".join(out)
     recs = collect_recommendations(result, limit=5)
     if recs:
@@ -278,9 +279,9 @@ def render_markdown(result: dict[str, Any], *, top: int = 10) -> str:
         if said:
             out += [f"_{said}_", ""]
     out += _paste_section(result)
-    note = dropped_note(result)
-    if note:
-        out += [f"_{note}_", ""]
+    for note in (dropped_note(result), corrections_note(result)):
+        if note:
+            out += [f"_{note}_", ""]
     out += _agent_tool_section(result)
     out += _repo_section(result)
 

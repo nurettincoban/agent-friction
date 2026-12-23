@@ -16,6 +16,7 @@ from agent_friction.report._common import (
     agent_tool_rules,
     all_items,
     collect_recommendations,
+    corrections_note,
     corrections_phrase,
     cost_line,
     cost_shape_note,
@@ -363,9 +364,9 @@ def render_terminal(
         out.extend(_unattributed_rows(result, st, width))
         out.extend(_repo_rows(result, st, width))
         out.extend(_cost_shape(result, st, width))
-        note = dropped_note(result)
-        if note:
-            out.append(st.dim(note))
+        for note in (dropped_note(result), corrections_note(result)):
+            if note:
+                out.extend(st.dim(line) for line in fit(note, width))
         return "\n".join(out).rstrip("\n") + "\n"
 
     out.extend(_fix_first(result, st, width))
@@ -417,9 +418,9 @@ def render_terminal(
             width,
         )
     )
-    note = dropped_note(result)
-    if note:
-        out.extend(st.dim(line) for line in fit(note, width))
+    for note in (dropped_note(result), corrections_note(result)):
+        if note:
+            out.extend(st.dim(line) for line in fit(note, width))
     third = int(totals.get("third_party_events", 0) or 0)
     if third:
         left = (

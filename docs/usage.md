@@ -108,7 +108,7 @@ pass them again; the command says so.
 | Verdict | Meaning |
 |---|---|
 | `regressed` / `new` | More friction per exposed session than before, or friction that was not there |
-| `improved` | Less friction per exposed session, by more than noise |
+| `improved` | Less friction per exposed session, by more than noise; or agents moved to the advised command and the old one now fails in far fewer of all sessions |
 | `resolved` | Agents still touched it afterwards, with no friction |
 | `replaced` | The fix was "use `make test`, not `pytest`": agents stopped running the old command, and the recommended one ran cleanly |
 | `enforced` | A hook or deny rule added on the advice now refuses the call, and agents go another way |

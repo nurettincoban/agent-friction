@@ -44,6 +44,8 @@ AGENTS.md (or CLAUDE.md):
 
 _Not counted: 1 failed run of normal work (the agent fixed the failure, or was only waiting and polled until it passed; ~6s of run time)._
 
+_Human corrections are counted only when plainly worded, in English: the number is a minimum._
+
 ## Files where agents struggle
 
 | # | File | Score | Sessions | Events | Est. time lost | Top signals | Confidence |

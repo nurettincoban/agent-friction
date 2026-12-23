@@ -17,7 +17,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from agent_friction import model
+from agent_friction.attribution import parse_command
 from agent_friction.model import Event, Stream
+from agent_friction.signals import output_verdict
 
 #: Characters kept of a human message, and of a session's opening request.
 TURN_CHARS = 400
@@ -49,7 +51,7 @@ def _action(
     if result is None:
         return line + " (no result)"
     if result.ok:
-        return line + (" → nothing found" if result.empty else " → ok")
+        return line + (" → nothing found" if result.empty else _outcome(call, result))
     if result.error == model.ERR_REJECTED:
         return line + " → declined by the human"
     if result.error == model.ERR_INTERRUPTED:
@@ -57,6 +59,23 @@ def _action(
     if result.exit_code is not None:
         return line + f" → exit {result.exit_code}"
     return line + f" → failed ({result.error or 'error'})"
+
+
+def _outcome(call: Event, result: Event) -> str:
+    """How a call with exit status 0 ended. `pytest | tail -5` exits with the status of
+    `tail`: there the output says it, if anything does."""
+    if call.op != model.OP_SHELL or not call.command or result.background:
+        return " → ok"
+    try:
+        parsed = parse_command(call.command)
+    except Exception:  # an unreadable line: its status is all there is
+        return " → ok"
+    if not parsed.masked or parsed.inspection:
+        return " → ok"
+    verdict = output_verdict(result.output)
+    if verdict == "red":
+        return " → failed (exit status hidden by the rest of the line)"
+    return " → ok" if verdict == "green" else " → ended (exit status hidden)"
 
 
 def session_turns(

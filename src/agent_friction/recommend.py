@@ -77,6 +77,11 @@ _GENERATED_MARKER_RE = re.compile(
     r")",
     re.I | re.M,
 )
+#: Formats with no comments: a rule about such a file has to be written elsewhere.
+_NO_COMMENT_SUFFIXES = (
+    *(".json", ".ipynb", ".csv", ".tsv", ".lock", ".snap", ".txt", ".geojson", ".har"),
+    *(".png", ".jpg", ".svg", ".pdf", ".xlsx", ".parquet", ".db", ".sqlite"),
+)
 #: In prose files ``#`` opens a heading, not a comment.
 _PROSE_SUFFIXES = (".md", ".markdown", ".rst", ".txt", ".adoc")
 #: Names only a tool writes: a lockfile, a compiled or generated artefact.
@@ -349,7 +354,8 @@ def _typed(key: str, place: str) -> str:
 #: A human's reason for declining that forbids for good ("never ..."), not one that
 #: defers ("don't, I'll do it myself", "not yet").
 _FORBIDS_RE = re.compile(
-    r"\b(?:never|must not|mustn'?t|not allowed|forbidden|(?:don'?t|do not) ever)\b", re.I
+    r"\b(?:never(?! ?mind\b)|must not|mustn'?t|not allowed|forbidden|(?:don'?t|do not) ever)\b",
+    re.I,
 )
 _DEFERS_RE = re.compile(
     r"\b(?:yet|for now|right now|now|today|first|later|i'?ll|i will|let me)\b", re.I
@@ -541,6 +547,8 @@ class _Rules:
         self.subject_name = subject_name
         #: The hotspot's file (``""`` for a command or a directory).
         self.key = ""
+        #: Is that file written by a tool (see ``FileFacts``)?
+        self.generated = False
         self.by_signal: dict[str, list[Finding]] = {}
         for finding in findings:
             if finding.detail.get(scoring.WITHIN_BASELINE) == "1":
@@ -701,10 +709,16 @@ class _Rules:
         )
         said = ""
         # a file can carry its own comment; a command is described where it is defined
-        aside = "a comment at the top of the file" if self.key else "where the command is defined"
+        # (unless its format has none, or a tool writes it and would drop the comment)
+        places = ["AGENTS.md / CLAUDE.md"]
+        if not self.key:
+            places.append("where the command is defined")
+        elif not self.generated and not self.key.lower().endswith(_NO_COMMENT_SUFFIXES):
+            places.append("a comment at the top of the file")
+        place = places[0] + (f" (or {places[1]})" if len(places) > 1 else "")
         detail = (
             f"A human corrected the agent {here} {_in_sessions(found)}. Put the rule in "
-            f"AGENTS.md / CLAUDE.md (or {aside}) so it is read before the next attempt."
+            f"{place} so it is read before the next attempt."
         )
         if not repeated:
             detail = (
@@ -712,7 +726,7 @@ class _Rules:
                 + ("once" if len(found) == 1 else _in_sessions(found))
                 + (", each time about something else" if _differ(found) else "")
                 + ". If what they said is a standing rule rather than a one-off, put it in "
-                f"AGENTS.md / CLAUDE.md (or {aside})."
+                f"{place}."
             )
         if self.quote is not None:
             # Only unambiguous corrections are quoted: a "probable" one may be small talk.
@@ -874,6 +888,9 @@ class _Rules:
         excerpts on (the line quotes them)."""
         if self.quote is None:
             return {}
+        reasons = [f.detail["reason"] for f in found if f.detail.get("reason")]
+        if sum(1 for r in reasons if _FORBIDS_RE.search(r)) * 2 < len(reasons):
+            return {}  # one "never" among other reasons is no rule of the house
         for finding in found:
             reason = finding.detail.get("reason", "")
             step = _declined_step(finding.detail.get("command", ""), self.subjects)
@@ -1466,10 +1483,18 @@ class _Rules:
         elif kind == signals.ENV_NETWORK:
             title = f"Say what {code(key)} can reach from where agents work"
             detail = (
-                f"{code(key)} failed {often} because a host name could not be resolved: "
-                "there is no network where agents run, or that host is not allowed. Say in "
+                f"{code(key)} failed {often} because the network was not reachable: "
+                "there is none where agents run, that host is not allowed, or it failed for a "
+                "while. Say in "
                 "AGENTS.md what is reachable and what to do instead (a mirror, a cached "
                 "copy, skipping the step), or allow the host."
+            )
+        elif kind == signals.ENV_LOCK:
+            title = f"Say what to stop before {code(key)}"
+            detail = (
+                f"{code(key)} failed {often} because a running program held a file the build "
+                "had to replace, usually the application itself, started earlier. Say in "
+                "AGENTS.md to stop it before building (and how), or build to another directory."
             )
         elif kind == signals.ENV_DISK:
             title = f"Free disk space where agents run {code(key)}"
@@ -1515,6 +1540,23 @@ class _Rules:
         Whatever ran before the same line later passed did not install a cmdlet, so this
         comes before every rule that would credit it.
         """
+        chained = [f for f in invocation if f.detail.get("no_and_and")]
+        if len(chained) >= MIN_EVENTS and len(chained) * 2 > len(invocation):
+            line = (
+                "the shell is Windows PowerShell 5, which has no `&&`; separate commands with "
+                "`;` or run them one by one"
+            )
+            self.add(
+                "document-the-command",
+                "Windows PowerShell has no `&&`",
+                f"{_located(key)} was refused {_in_sessions(chained)} before anything ran: the "
+                "line joined commands with `&&`, which Windows PowerShell 5 does not know "
+                f'(PowerShell 7 does). Add a line to AGENTS.md such as: "{line}".',
+                [signals.COMMAND_FAILURE],
+                events=len(chained),
+                agents_md=line + ".",
+            )
+            return True
         missing = {f.detail.get("not_found", "") for f in invocation}
         if len(missing) != 1 or not attribution.is_cmdlet(next(iter(missing))):
             return False
@@ -1931,11 +1973,19 @@ class _Rules:
         self.rejections()
         self.denials(f"{code(key)}")
         stopped = [f for f in self.get(signals.USER_INTERRUPT) if not f.detail.get("server")]
+        running = sum(1 for f in stopped if f.detail.get("running"))
+        moment = (
+            "while it was running"
+            if running == len(stopped)
+            else "during or right after running"
+            if running
+            else "right after running"
+        )
         if len(stopped) >= MIN_EVENTS:
             self.add(
                 "clarify-before-acting",
                 f"Say when agents should run {code(key)}",
-                f"Humans stopped {code(key)} while it was running {_in_sessions(stopped)}. If "
+                f"Humans stopped the agent {moment} {code(key)} {_in_sessions(stopped)}. If "
                 "it takes too long or should not be run here, say so in AGENTS.md together "
                 "with what to run instead (a narrower or faster command).",
                 [signals.USER_INTERRUPT],

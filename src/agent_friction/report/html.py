@@ -17,6 +17,7 @@ from agent_friction.report._common import (
     COST_SHAPE_HEADING,
     PASTE_NOTE,
     TOKENS_NOTE,
+    corrections_note,
     cost_shape_note,
     cost_shape_rows,
     paste_deny,
@@ -56,6 +57,7 @@ def render_html(result: dict[str, Any]) -> str:
             "replay": [f"{rule}: replayed, {what}." for rule, what in paste_deny(result)],
         },
         "tokens_note": TOKENS_NOTE,
+        "corrections_note": corrections_note(result),
         "cost_shape_text": {
             "heading": COST_SHAPE_HEADING,
             "columns": COST_SHAPE_COLUMNS,

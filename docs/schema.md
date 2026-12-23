@@ -290,8 +290,9 @@ Each `changes[]` entry:
 | `before_exposure_sessions`, `after_exposure_sessions` | int | Sessions that touched the target on each side. |
 | `before_events_per_10_sessions`, `after_events_per_10_sessions` | number or null | The rates the verdict is based on; `null` when nothing touched it. |
 | `before_score`, `after_score` | number | Scores, for reference; verdicts follow the rates. |
-| `replaced_by` | string or null | With `replaced`: the command agents ran instead. |
-| `replacement_sessions`, `replacement_events` | int | With `replaced`: sessions that ran it afterwards, and its friction events there. |
+| `replaced_by` | string or null | With `replaced`: the command agents ran instead. With `improved`: the old command still fails where it is typed, but agents now run this advised one in more sessions, and the friction per session of the whole scan fell. |
+| `renamed_to` | string or null | With `inactive`: the same tool under another launcher (`python -m pytest` for `pytest`), which failed in the "after" scan. *Addition within schema version 1.* |
+| `replacement_sessions`, `replacement_events` | int | With `replaced_by`: sessions that ran it afterwards, and its friction events there. |
 | `guardrail_hits` | int | Events in the "after" scan that were a guardrail holding (see `guardrail_hits` on hotspots). |
 
 ## Generic transcript format

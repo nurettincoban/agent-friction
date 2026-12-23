@@ -120,6 +120,8 @@ def _tool_call(block: dict[str, Any], line: int, base: dict[str, Any]) -> Event 
         op=_TOOL_OPS.get(name, model.OP_OTHER),
         **base,
     )
+    if event.op == model.OP_OTHER:
+        event.agent_type = _str(inp.get("subagent_type")) or ""
     if event.op in (model.OP_READ, model.OP_EDIT, model.OP_WRITE):
         event.path = _str(inp.get("file_path")) or _str(inp.get("notebook_path"))
     if event.op == model.OP_READ:

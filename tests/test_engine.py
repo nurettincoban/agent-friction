@@ -649,7 +649,9 @@ def test_misleading_replacements_are_not_recommended(tmp_path: Path) -> None:
     result = analyze(AnalyzeOptions(repo=Path("/repo"), transcripts=[out], include_git=False))
     recs = {c["path"]: c["recommendations"] for c in result["commands"]}
     assert [r["id"] for r in recs["pytest"]] == ["document-the-setup-step"]
-    assert "3 times it worked after the agent ran `pip install`" in recs["pytest"][0]["detail"]
+    assert (
+        "3 times it worked after the agent ran `pip install pytest`" in recs["pytest"][0]["detail"]
+    )
     assert [r["id"] for r in recs["npm test"]] == ["document-the-command"]
     assert "use `" not in json.dumps(recs)
 

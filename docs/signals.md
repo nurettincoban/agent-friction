@@ -382,7 +382,10 @@ read as usual. In a session that works on more than one repository, a
 correction is not this repository's when every file the agent had just
 changed lies outside it, or when the human names a path outside it and the
 agent had changed nothing here: it is dropped, not listed as unattributed.
-The phrase lists are English only; the test
+Of several files the agent had just edited, a message that says the name of one
+in words ("the warehouse change drops rows": `load/warehouse.py`) is about that
+one. The phrase lists are English only and hold plain wordings, so the count of
+corrections is a minimum, and the reports say so; the test
 suite pins them against a corpus of 50+ corrections and 80+ benign prompts
 (thanks, praise, questions, next-step requests, new tasks that describe bugs,
 feature requests that contain "undo" or "wrong"; `tests/test_signals.py`).
@@ -1267,7 +1270,12 @@ command's" below.
     in use`, `port is already allocated`), usually by one left running
     earlier;
   - `disk`: the disk is full (`ENOSPC`, `No space left on device`);
-  - `network`: a host name could not be resolved (`curl: (6) Could not
+  - `lock`: a running program holds a file the build has to replace
+    (MSBuild's `MSB3021`/`MSB3027` "locked by" or "being used by another
+    process", `LNK1104` on an `.exe` or `.dll`): usually the application
+    itself, started earlier;
+  - `network`: a host name could not be resolved or the connection broke
+    (`npm error code ECONNRESET`, `curl: (6) Could not
     resolve host`, wget's `unable to resolve host address`, `Temporary
     failure in name resolution`, `getaddrinfo ENOTFOUND`): there is no
     network where the agent runs, or that host is not allowed;
@@ -1298,9 +1306,15 @@ command's" below.
   `pytest`, or `npm test -- src/cart.test.js` after `npm test`, is a narrower
   selection that leaves the failing test out. It says nothing about
   flakiness, and the red run stays an ordinary failure. Other flags do not
-  make it another command: `pytest -v` after `pytest`, `pytest -q --tb=long`,
+  make it another command as long as they only change the report: `pytest -v`
+  after `pytest`, `pytest -q --tb=long`,
   `uv run pytest -x`, `npm test -- --verbose`, `make test V=1`, or `pytest`
-  after `pytest 2>&1 | tail -5` are re-runs. So is a selection that
+  after `pytest 2>&1 | tail -5` are re-runs. Any other word added or left out
+  (`cargo test -p core`, `--deselect`, `--maxWorkers=1`) may be why the second
+  run passed: no claim is made. Nor when a human message, a subagent that may
+  edit (any type but `Explore` and `Plan`) or an editing tool of an MCP server
+  (`mcp__serena__replace_symbol_body`) stands between the two runs. "I fixed
+  the import" from the human counts as a change like an edit. So is a selection that
   provably contains every failing test the red run named: its node id or
   file (`pytest tests/test_app.py::test_x`), `--lf` / `--last-failed`, or a
   plain name given to `-k`, `-t`, `-run`, `--grep` or `--testNamePattern`
@@ -1815,7 +1829,14 @@ role: test, build, lint, type-check or format, taken from the command a
 launcher runs: `bundle exec rails test` is a test; or the same command through
 a launcher, such as `uv run pytest` for `pytest` or `uv run python
 scripts/gen.py` for `python scripts/gen.py`) and the failing command
-did not succeed later in the session; `fixed_by_setup` if the same command
+did not succeed later in the session. A weaker check is not the same job
+(`does_same_job`): a named linter, type checker or formatter is answered by
+itself or by a wrapper (`make lint` for `golangci-lint`, never `go vet` for
+`make lint`), and a test command only by one for the same suite (`npm test` is
+no answer to `npm run test:e2e`). The project's own launcher for a program that
+is not installed is the program under another name (`works_as`: `./gradlew` for
+`gradle`, `./mvnw` for `mvn`, `docker compose` for `docker-compose`).
+`fixed_by_setup` if the same command
 succeeded after an install/setup command (`pip install`, `npm ci`, `uv sync`,
 `docker compose up`, ...) or with an environment activated in front of it.
 A failure that is the last thing in its session (no later tool call and no

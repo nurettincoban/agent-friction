@@ -26,8 +26,28 @@ All notable changes to this project are documented here. The format follows
 - Narrow terminals: every line wraps. HTML: the map keeps keyboard focus when zooming, and its
   breadcrumbs work from the keyboard.
 
+- "Looks flaky" is said only when the second run ran the same tests the same way, and nothing
+  could have changed in between: not after `cargo test -p other` or `--deselect`, a subagent, an
+  MCP editing tool, `Set-Content`, or a human message.
+- A weaker check no longer counts as the same job (`go vet` for a `make lint` without its
+  linter, `npm test` for `npm run test:e2e`), so the missing tool is reported instead.
+- `gradle` then `./gradlew`, `mvn` then `./mvnw` and `docker-compose` then `docker compose` are
+  advice to use the latter, not a typing error. `./gradlew` tasks are commands of their own.
+- "Never mind the push" no longer yields a "never run `git push`" line and a deny rule.
+- Setup advice names the packages (`npm install lodash`), so unrelated installs do not add up.
+- `compare` sees a fix when the old command fails in far fewer sessions because agents run the
+  advised one, and does not call a command replaced when it fails under another launcher.
+- `-f investigate` shows a failure hidden by a pipe as a failure, and an interrupt that came
+  after a command had finished is described as such.
+- No advice to put a comment into JSON, lockfiles or generated files. A re-run that takes longer
+  after a timeout is not counted as time lost.
+
 ### Added
 
+- Windows: a line refused because Windows PowerShell has no `&&`, and a build that cannot replace
+  a file its own running application holds, get their own advice.
+- Reports say that the number of human corrections is a minimum (plain English wordings only),
+  and "use X, not Y" and "don't ... ever" are recognised.
 - "Where the tokens went": responses, first and peak context, tokens and cache reads of the
   whole sessions, for main sessions and each kind of subagent, and what share of all cache
   reads the long ones hold. JSON `cost_shape`; `compare` shows both sides (#19).
