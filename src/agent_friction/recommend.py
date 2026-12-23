@@ -563,6 +563,7 @@ class _Rules:
         based_on: Sequence[str],
         already: Already | None = None,
         against: tuple[str, str, str, str, str] | None = None,
+        forbidden: tuple[str, str, str] | None = None,
         events: int | None = None,
         stated: bool = False,
         paste: Mapping[str, str] | None = None,
@@ -573,6 +574,7 @@ class _Rules:
         ``already`` is the rule's own wording for the case that the instruction files
         name what it would have suggested; any other documentable rule whose subject
         (the path, the command) is named there gets a note instead of new advice.
+        ``forbidden`` is a command and the wording for the case that the files rule it out.
         ``events`` is how many events the advice rests on (default: this hotspot's
         events of the ``based_on`` signals); ``stated`` says a human gave the reason in
         so many words, which carries the advice however few the events are.
@@ -611,6 +613,14 @@ class _Rules:
             if mentions:
                 documented = "conflict"
                 named = {}
+        if guidance is not None and forbidden is not None and not documented:
+            # The files already rule this very command out ("never `pytest`"): how to run
+            # it is the one thing nobody should write down.
+            term, title_ruled, text_ruled = forbidden
+            mentions = guidance.conflicts("", term, self.near)
+            if mentions:
+                title, detail = title_ruled, f"{_refs(mentions)} already {text_ruled}"
+                documented = "instruction"
         if documented:
             pass
         elif guidance is not None and rule_id in DOCUMENTABLE:
@@ -1499,6 +1509,28 @@ class _Rules:
         )
         return True
 
+    def wrong_shell(self, key: str, invocation: list[Finding]) -> bool:
+        """`npm test | Select-Object -Last 20` typed into Bash: PowerShell, in the wrong shell.
+
+        Whatever ran before the same line later passed did not install a cmdlet, so this
+        comes before every rule that would credit it.
+        """
+        missing = {f.detail.get("not_found", "") for f in invocation}
+        if len(missing) != 1 or not attribution.is_cmdlet(next(iter(missing))):
+            return False
+        name = code(next(iter(missing)))
+        line = "PowerShell commands only work in PowerShell; in Bash use `head`, `tail`, `grep`"
+        self.add(
+            "document-the-command",
+            f"{name} is PowerShell, and was typed into another shell",
+            f"{_located(key)} failed {_in_sessions(invocation)}: {name} is a PowerShell command, "
+            "and the shell it was given to does not have it. Nothing needs installing. Add a "
+            f'line to AGENTS.md such as: "{line}".',
+            [signals.COMMAND_FAILURE],
+            agents_md=line + ".",
+        )
+        return True
+
     def hook_habit(self, key: str) -> None:
         """A pre-commit hook rewrote files and stopped the commit, session after session."""
         stopped = [f for f in self.get(signals.COMMAND_FAILURE) if scoring.is_hook_habit(f)]
@@ -1651,7 +1683,9 @@ class _Rules:
         places = _top([f.detail.get("works_in", "") for f in invocation], 1)
         forms = _top([f.detail.get("works_with", "") for f in invocation], 1)
         environment = self.get(signals.COMMAND_FAILURE, "environment")
-        if names and names[0][1] >= MIN_EVENTS:
+        if len(invocation) >= MIN_EVENTS and self.wrong_shell(key, invocation):
+            pass
+        elif names and names[0][1] >= MIN_EVENTS:
             # `python: command not found`, then the same line with `python3`
             name, count = names[0]
             shown = [
@@ -1826,6 +1860,14 @@ class _Rules:
                 else f"Document how to run {_located(key)}",
                 detail,
                 [signals.COMMAND_FAILURE],
+                forbidden=(
+                    _bare(key),
+                    f"{code(_bare(key))} is ruled out, yet agents run it",
+                    f"rules it out; {_located(key)} still failed {_in_sessions(invocation)}. "
+                    "Another line will not help: refuse the command with a hook or a "
+                    "permission rule that names the one to use instead. (If that line is newer "
+                    "than these sessions, give it time first.)",
+                ),
             )
         if retries:
             longest = max(int(f.detail.get("count", "0")) for f in retries)

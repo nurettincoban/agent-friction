@@ -23,6 +23,7 @@ from agent_friction.attribution import (
     HOUSEKEEPING_PROGRAMS,
     INTERPRETERS,
     MATCH_FILTERS,
+    MOVE_PROGRAMS,
     SETUP_PROGRAMS,
     ParsedCommand,
     PathResolver,
@@ -3674,7 +3675,7 @@ class _Detector:
     def _cd_miss(self, action: _Action, result: Event, name: str) -> None:
         """A `cd` into a directory that is not there: a miss on that path."""
         cmd = action.cmd
-        moved = [s for s in cmd.steps if s.program in ("cd", "pushd") and s.moves] if cmd else []
+        moved = [s for s in cmd.steps if s.program in MOVE_PROGRAMS and s.moves] if cmd else []
         step = next((s for s in moved if s.moves[-1] == name), None)
         if step is None and len(moved) == 1:
             step = moved[0]

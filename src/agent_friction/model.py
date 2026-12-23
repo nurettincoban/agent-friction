@@ -147,6 +147,11 @@ class Usage:
     cache_write: int = 0
     cache_read: int = 0
 
+    @property
+    def context(self) -> int:
+        """Everything the model was given for this response."""
+        return self.input + self.cache_write + self.cache_read
+
 
 @dataclass
 class Stream:
@@ -160,6 +165,9 @@ class Stream:
     #: the model's token usage, one entry per response, in transcript order; empty when
     #: the transcript does not record it
     usage: list[Usage] = field(default_factory=list)
+    #: a time window left out the beginning: the first entry of ``usage`` is not the first
+    #: response of the conversation
+    cut_at_start: bool = False
 
     @property
     def key(self) -> str:

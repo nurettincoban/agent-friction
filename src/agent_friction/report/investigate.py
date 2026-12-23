@@ -21,9 +21,13 @@ from __future__ import annotations
 from typing import Any
 
 from agent_friction.report._common import (
+    COST_SHAPE_COLUMNS,
+    COST_SHAPE_HEADING,
     TOKENS_NOTE,
     all_items,
     code_span,
+    cost_shape_note,
+    cost_shape_rows,
     dropped_note,
     fmt_minutes,
     headline_tokens,
@@ -112,6 +116,8 @@ def _turns(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
     if "conversation" not in result:
         return [*out, "_Not in this scan (see above): nothing is known about it._", ""]
     sessions = [s for s in result["conversation"] or [] if s.get("turns") or s.get("cut")]
+    if not result["conversation"]:
+        return [*out, "Nothing: no agent session in this scan.", ""]
     if not sessions:
         out += ["Nothing: in every session the human typed only the opening request.", ""]
         return out
@@ -169,11 +175,15 @@ def _hotspots(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
         file = item.get("file") or {}
         facts = []
         if file.get("lines"):
-            facts.append(f"{file['lines']} lines")
+            facts.append(plural(int(file["lines"]), "line"))
         if file.get("generated"):
             facts.append("marked generated")
         if file and file.get("exists") is False:
-            facts.append("no longer in the tree")
+            facts.append(
+                "no longer in the tree"
+                if file.get("removed_at")
+                else "not in the tree (never committed, or gone before the history begins)"
+            )
         out += [
             f"### {_inline(str(item.get('path')))} ({kind})",
             "",
@@ -222,13 +232,13 @@ def render_investigate(result: dict[str, Any]) -> str:
     totals = result.get("totals", {}) or {}
     window = result.get("window", {}) or {}
     labels = _labels(result)
+    first, last = window.get("first_event"), window.get("last_event")
+    span = f", {str(first)[:10]} to {str(last)[:10]}" if first and last else ""
     out = [
         f"# Evidence for a diagnosis: {repo.get('name') or repo.get('path') or 'repository'}",
         "",
         f"{plural(int(totals.get('sessions', 0) or 0), 'session')}, "
-        f"{plural(int(totals.get('tool_calls', 0) or 0), 'tool call')}, "
-        f"{str(window.get('first_event') or '?')[:10]} to "
-        f"{str(window.get('last_event') or '?')[:10]}.",
+        f"{plural(int(totals.get('tool_calls', 0) or 0), 'tool call')}{span}.",
         "",
         _HEAD,
     ]
@@ -250,6 +260,13 @@ def render_investigate(result: dict[str, Any]) -> str:
     out += _session_table(result, labels)
     out += _turns(result, labels)
     out += _hotspots(result, labels)
+    rows = cost_shape_rows(result)
+    if rows:
+        out += [f"## {COST_SHAPE_HEADING}", "", cost_shape_note(result), ""]
+        for name, *cells in rows:
+            facts = zip(COST_SHAPE_COLUMNS, cells, strict=True)
+            out.append(f"- {name}: " + ", ".join(f"{head} {cell}" for head, cell in facts))
+        out.append("")
     note = dropped_note(result)
     if note:
         out += ["## Left out as normal work", "", note, ""]

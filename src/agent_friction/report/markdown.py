@@ -7,13 +7,18 @@ from typing import Any
 
 from agent_friction.report._common import (
     AGENT_TOOL_HEADING,
+    COST_SHAPE_COLUMNS,
+    COST_SHAPE_HEADING,
     LEADS_HEADING,
     PASTE_HEADING,
     PASTE_NOTE,
     TOKENS_NOTE,
     agent_tool_rules,
     collect_recommendations,
+    corrections_phrase,
     cost_line,
+    cost_shape_note,
+    cost_shape_rows,
     dropped_note,
     events_phrase,
     fmt_lost,
@@ -205,6 +210,22 @@ def _paste_section(result: dict[str, Any]) -> list[str]:
     return out
 
 
+def _cost_shape_section(result: dict[str, Any]) -> list[str]:
+    rows = cost_shape_rows(result)
+    if not rows:
+        return []
+    return [
+        f"## {COST_SHAPE_HEADING}",
+        "",
+        "| | " + " | ".join(COST_SHAPE_COLUMNS) + " |",
+        "|---|" + "---:|" * len(COST_SHAPE_COLUMNS),
+        *("| " + " | ".join(_cell(cell) for cell in row) + " |" for row in rows),
+        "",
+        cost_shape_note(result),
+        "",
+    ]
+
+
 def render_markdown(result: dict[str, Any], *, top: int = 10) -> str:
     titles = signal_titles(result)
     totals = result.get("totals", {})
@@ -215,7 +236,7 @@ def render_markdown(result: dict[str, Any], *, top: int = 10) -> str:
         f"{plural(int(totals.get('sessions', 0)), 'agent session')} analysed · "
         f"{events_phrase(totals)} · "
         f"{headline_lost(totals)} · "
-        f"{plural(int(totals.get('corrections', 0)), 'human correction')} · "
+        f"{corrections_phrase(totals)} · "
         f"{plural(int(totals.get('files_affected', 0)), 'file')} affected",
         "",
     ]
@@ -231,6 +252,7 @@ def render_markdown(result: dict[str, Any], *, top: int = 10) -> str:
         out += _agent_tool_section(result)
         out += _unattributed(result)
         out += _repo_section(result)
+        out += _cost_shape_section(result)
         note = dropped_note(result)
         if note:
             out += [f"_{note}_", ""]
@@ -278,6 +300,7 @@ def render_markdown(result: dict[str, Any], *, top: int = 10) -> str:
             "",
         ]
 
+    out += _cost_shape_section(result)
     out += ["## Evidence", ""]
     for h in [*hotspots, *commands, *directories]:
         out += _details(h, titles)

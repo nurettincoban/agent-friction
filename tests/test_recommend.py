@@ -1178,3 +1178,46 @@ def test_the_agent_tools_own_rule_comes_before_two_declines() -> None:
 )
 def test_a_rate_is_never_rounded_away(part: int, whole: int, text: str) -> None:
     assert recommend.fmt_percent(part, whole) == text
+
+
+def test_a_command_the_instructions_rule_out_is_not_to_be_documented(tmp_path: Path) -> None:
+    failures = [
+        finding(signals.COMMAND_FAILURE, f"s{i}", variant="invocation", command="pytest")
+        for i in range(3)
+    ]
+
+    def title(line: str) -> dict[str, object]:
+        repo = write(tmp_path / str(len(line)), {"CLAUDE.md": line + "\n"})
+        (rec,) = recommend.recommend(
+            model.COMMAND, "pytest", failures, None, guidance=Guidance(repo)
+        )
+        return rec
+
+    ruled = title("Always run tests with `make acme-verify`, never `pytest`.")
+    assert ruled["title"] == "`pytest` is ruled out, yet agents run it"
+    assert ruled["documented_as"] == "instruction"
+    assert str(ruled["detail"]).startswith("`CLAUDE.md:1` already rules it out")
+    assert title("Our tests are written for `pytest`.")["title"] == "Document how to run `pytest`"
+
+
+def test_a_cmdlet_typed_into_bash_is_the_wrong_shell(tmp_path: Path) -> None:
+    def rec(program: str) -> dict[str, object]:
+        failures = [
+            finding(
+                signals.COMMAND_FAILURE,
+                f"s{i}",
+                variant="invocation",
+                command=f"npm test | {program}",
+                not_found=program,
+                fixed_by_setup="node tools/capture.mjs",
+            )
+            for i in range(3)
+        ]
+        (only,) = recommend.recommend(model.COMMAND, program, failures, None)
+        return only
+
+    assert rec("Select-Object")["title"] == (
+        "`Select-Object` is PowerShell, and was typed into another shell"
+    )
+    assert "capture.mjs" not in str(rec("Select-Object"))
+    assert "PowerShell" not in str(rec("mytool"))

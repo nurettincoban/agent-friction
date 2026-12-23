@@ -761,6 +761,34 @@ sessions, including any work they did outside this repository (a session
 started in a parent directory). `sessions` in a tally counts the sessions its
 responses came from.
 
+## Cost shape
+
+`cost_shape` in the JSON, "Where the tokens went" in the reports, describes
+the whole sessions rather than their friction, from the same per-response
+usage. It judges nothing and counts in no score. A **transcript** is one file
+of one agent: a subagent's is counted apart from its parent's.
+
+- **Responses:** model responses in the transcript; the median of a group.
+- **First context:** everything the first response was given (uncached input,
+  cache writes and cache reads): the system prompt, the tools, the
+  instruction files and the task. Every later response reads it again.
+  Left open (`null`, "?") where a time window cut off the beginning.
+- **Peak context:** the largest input of any response in the group.
+- **Tokens and cache reads:** totals, split as above.
+
+Every response reads the conversation so far, so cache reads grow with the
+square of a transcript's length. When transcripts of more than 50 responses
+are some but not all of 3 or more, and hold at least half of all cache reads,
+the report says so with their share.
+
+Main sessions are one group. Subagents are grouped by the `agentType` that
+Claude Code writes beside the transcript (`agent-<id>.meta.json`) and, where
+two or more descriptions of one type start with the same word ("critic 1:
+...", "critic 2: ..."), by that word too. Nothing else of a description is
+kept, and with `--no-excerpts` every subagent is just "subagent". At most 8
+groups are listed; the smallest are added up as "other". `compare` shows the
+averages of both scans side by side, without a verdict.
+
 ## Confidence
 
 | Level | Rule |

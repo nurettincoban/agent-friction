@@ -6,8 +6,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.0] - Unreleased
 
+### Fixed
+
+- `--fail-on` and `--fail-on-regression` decide the exit code also when the reader of a pipe
+  stops early (`| head`); it was 0.
+- PowerShell: `npm test | Select-Object -Last 20` was counted against `Select-Object`; it is
+  `npm test`. Cmdlets, `$env:X=...`, `$LASTEXITCODE` checks and `pwsh -Command` are understood,
+  and a cmdlet typed into Bash gets that advice instead of an unrelated "setup step" (#19).
+- A JSON key in a script whose quotes do not pair up is no longer listed as a command (#19).
+- `--since saved.json` reads and checks the file as `--from` and `compare` do (UTF-16 and BOMs
+  included, unknown schema versions refused).
+- A command the instruction files rule out ("never `pytest`") is reported as ruled out, not as
+  one to document.
+- One name for a repository scanned through a symbolic link; `compare` accepts the pair.
+- `compare -o` refuses an extension it has no format for and says what it wrote.
+- No tracebacks when standard output is closed or full, or a path is not in the locale's encoding.
+- `-f investigate` and `-f prompt` no longer claim things about a scan without sessions, and
+  tell a file that was never there from one that was removed.
+- Narrow terminals: every line wraps. HTML: the map keeps keyboard focus when zooming, and its
+  breadcrumbs work from the keyboard.
+
 ### Added
 
+- "Where the tokens went": responses, first and peak context, tokens and cache reads of the
+  whole sessions, for main sessions and each kind of subagent, and what share of all cache
+  reads the long ones hold. JSON `cost_shape`; `compare` shows both sides (#19).
+- Scans of subagent transcripts alone say that there are no human messages, instead of
+  "0 human corrections" (JSON `totals.human_messages`).
 - Measured token cost: the model's usage as Claude Code records it in each transcript, summed
   over the turns counted against each file and command (the stretches behind its time lost),
   with cache reads shown apart. JSON `tokens_lost` on every hotspot, command and directory, and

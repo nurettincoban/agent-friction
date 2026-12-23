@@ -255,6 +255,23 @@ def _tokens_per_session(totals: dict[str, Any]) -> str:
     )
 
 
+def _shape_line(before: dict[str, Any], after: dict[str, Any]) -> str:
+    """How the sessions themselves changed: "" unless both scans record usage."""
+    b, a = before.get("cost_shape"), after.get("cost_shape")
+    if not (isinstance(b, dict) and isinstance(a, dict)):
+        return ""
+
+    def per(shape: dict[str, Any], key: str) -> str:
+        return fmt_count(round(int(shape.get(key, 0) or 0) / max(int(shape["transcripts"]), 1)))
+
+    parts = [f"responses {per(b, 'responses')} → {per(a, 'responses')}"]
+    b_first, a_first = b.get("median_first_context"), a.get("median_first_context")
+    if isinstance(b_first, int) and isinstance(a_first, int):
+        parts.append(f"first context {fmt_count(b_first)} → {fmt_count(a_first)} (median)")
+    parts.append(f"cache reads {per(b, 'cache_read')} → {per(a, 'cache_read')}")
+    return "per transcript, on average: " + ", ".join(parts)
+
+
 def _fmt_rate(rate: float | None) -> str:
     return "-" if rate is None else f"{rate:.1f}"
 
@@ -266,9 +283,10 @@ def render_compare(
     *,
     markdown: bool = False,
     color: bool = False,
+    width: int = 100,
 ) -> str:
     """Human-readable comparison, as plain text or Markdown (optionally with ANSI color)."""
-    from agent_friction.report.terminal import Style
+    from agent_friction.report.terminal import Style, fit
 
     st = Style(color and not markdown)
     tint = {
@@ -292,6 +310,7 @@ def render_compare(
     out: list[str] = ["# Friction comparison" if markdown else "agent-friction compare", ""]
     out += [
         summary_line(before, after),
+        *([shape] if (shape := _shape_line(before, after)) else []),
         "Rates are friction events per 10 sessions that touched the target; "
         "(8/2 → 4/2) means 8 events in 2 such sessions before, 4 in 2 after.",
         "",
@@ -332,7 +351,13 @@ def render_compare(
                     f" (before: {c.before_events}/{c.before_exposure}, score"
                     f" {c.before_score:.1f})"
                 )
-            out.append(f"- `{name}`: {body}" if markdown else f"  {name}: {body}")
+            if markdown:
+                out.append(f"- `{name}`: {body}")
+            else:
+                out += [
+                    f"  {line}"
+                    for line in fit(f"{name}: {body}", width - 2 if width < 100 else width, "  ")
+                ]
         out.append("")
     if not any_change:
         out += ["No meaningful change.", ""]
@@ -353,4 +378,7 @@ def render_compare(
             "score, which also weighs severity and recurrence, so the two can move apart.",
             "",
         ]
+    if not markdown and width < 100:
+        # the rows are wrapped above; the prose around them is one long line each
+        out = [part for line in out for part in (fit(line, width) if len(line) > width else [line])]
     return "\n".join(out)

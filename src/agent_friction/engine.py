@@ -25,6 +25,7 @@ from typing import Any
 from agent_friction import (
     __version__,
     conversation,
+    costshape,
     gitsignals,
     model,
     recommend,
@@ -166,6 +167,7 @@ def _apply_window(
         else:
             after.append(event)
     stream.events = kept
+    stream.cut_at_start = bool(before)
     stream.usage = [
         u
         for u in stream.usage
@@ -1816,6 +1818,15 @@ class _Analysis:
                 "dropped_red_runs": len(self.dropped),
                 "dropped_minutes": round(sum(d[1] for d in self.dropped) / 60.0, 1),
                 # Corroborated corrections only; "probable" ones are listed as evidence.
+                # What humans typed, opening requests included: with none (transcripts of
+                # subagents alone) there is nothing a correction could be found in.
+                "human_messages": sum(
+                    1
+                    for s in streams
+                    if not s.sidechain
+                    for e in s.events
+                    if e.kind == model.USER_MESSAGE and not e.synthetic
+                ),
                 "corrections": counts.get(signals.USER_CORRECTION, 0),
                 "probable_corrections": counts.get(signals.PROBABLE_CORRECTION, 0),
                 "files_affected": len(by_kind[model.FILE]),
@@ -1835,6 +1846,8 @@ class _Analysis:
                 "agent_tool_events": len(self.tool_rules),
                 "agent_tool_minutes": scoring.lost_minutes(self.tool_rules),
             },
+            # How the whole sessions spent their tokens; not friction, in no score.
+            "cost_shape": costshape.cost_shape(streams, self.clean, names=options.include_excerpts),
             "signals": [
                 {
                     "id": s.id,

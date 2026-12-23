@@ -102,7 +102,8 @@ measurement, not the answer.
   by how consistently it recurs across sessions, so one bad afternoon does not top the list
   ([methodology](https://github.com/nurettincoban/agent-friction/blob/main/docs/methodology.md)).
 - **Honest about evidence.** Advice resting on fewer than 5 events is marked "thin evidence" and
-  kept out of "What to fix first". A rule of the agent tool itself (like Claude Code refusing a
+  kept out of "What to fix first", unless something firmer than a count carries it: your own
+  words, a fact checked in the repository, or the same failure in 3 or more sessions. A rule of the agent tool itself (like Claude Code refusing a
   foreground `sleep`) is reported apart and counts in no score: it is not your repository's. It reads your
   `AGENTS.md`, `CLAUDE.md` and settings first, and says when the advice is already written down.
 

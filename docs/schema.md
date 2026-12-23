@@ -132,6 +132,7 @@ by repository or time window, so `0` marks an empty, binary or foreign file.
 | `dropped_red_runs` | Failed commands that were seen and deliberately **not** reported as friction: red runs of the development loop (red, edit, green), commands the agent was only waiting on (failed, then passed untouched), and red runs that went green after a one-off command. They are in no hotspot, signal count or `friction_events`; the number says how much was looked at and set aside. Mistyped commands are not in it: they stay events, as weak evidence. *Addition to the base contract.* |
 | `dropped_minutes` | What those runs took, from call to result, in minutes (1 decimal). A sum of run times, not lost time: it is not part of `est_minutes_lost`. *Addition to the base contract.* |
 | `corrections` | `user-correction` events: clear wording **and** corroborated by what the human named or the agent did next. A lower bound. |
+| `human_messages` | Messages humans typed, opening requests included; subagent transcripts have none. With 0, `corrections: 0` says nothing. *Addition within schema version 1.* |
 | `probable_corrections` | `probable-correction` events (wording only, or two weak cues): a separate, weak signal. Listed as evidence, never quoted, never the basis of a recommendation. |
 | `files_affected` | File hotspots before `max_hotspots` truncation. |
 | `commands_affected`, `directories_affected` | Likewise. |
@@ -141,6 +142,21 @@ by repository or time window, so `0` marks an empty, binary or foreign file.
 | `tool_failures` | `tool-failure` events: errors returned by tools that are neither file tools, search nor the shell (MCP tools, web fetches, sub-agents), for tools that failed 2+ times in the scan. They are part of `friction_events` and `unattributed_events`, never of `strong_events`; the top-level `tool_failures` list breaks the count down by tool. *Addition within schema version 1.* |
 | `events_outside_repo` | Calls that were declined, denied or failed while acting outside the repository (`cd ../other && make`, a script under `/tmp`, a file elsewhere). They are in no event, signal count or `friction_events`; the number is there so that the headline can be checked against the transcripts (methodology, "Calls that acted outside the repository"). *Addition within schema version 1.* |
 | `events_elsewhere_in_repo` | Those of `events_outside_repo` that acted elsewhere in the same git repository, when the scanned directory is a part of one (a sibling package of a monorepo, its root). 0 when the scanned directory is the repository root or git is unavailable. *Addition within schema version 1.* |
+
+### `cost_shape`
+
+How the whole scanned sessions spent their tokens (methodology, "Cost shape"): not friction,
+and in no score. `null` when no transcript records usage. *Addition within schema version 1.*
+
+| Field | Meaning |
+| --- | --- |
+| `transcripts` | Transcripts with usage; a subagent's is counted apart from its parent's. |
+| `responses`, `median_responses` | Model responses in all of them, and the median per transcript. |
+| `median_first_context` | Median tokens given to a transcript's first response; `null` when a time window cut off every beginning. |
+| `peak_context` | The largest context of any response. |
+| `fresh`, `cache_read` | Uncached input, output and cache writes added up; cache reads. |
+| `long` | `{over_responses, transcripts, cache_read}`: transcripts with more than `over_responses` responses, and their cache reads. |
+| `groups[]` | The same fields (without `long`) per `label`: `main session`, a subagent's type, `<first word> (<type>)`, `subagent`, or `other`. Most cache reads first. |
 
 ### `exposure`
 

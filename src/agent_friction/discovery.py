@@ -59,7 +59,7 @@ def _git(repo: Path, *args: str) -> str | None:
             timeout=GIT_TIMEOUT_SECONDS,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):  # ValueError: undecodable path
         return None
     return proc.stdout if proc.returncode == 0 else None
 
@@ -104,6 +104,8 @@ def repo_name(repo: Path) -> str:
     worktree does, or two results for one repository would look like two.
     """
     name = repo.name or "repo"
+    with contextlib.suppress(OSError, ValueError):
+        name = repo.resolve().name or name  # through a symlink it is the same repository
     listing = _git(repo, "worktree", "list", "--porcelain")
     shown = _git(repo, "rev-parse", "--show-prefix")
     if not listing or shown is None or shown.strip().strip("/"):
@@ -112,7 +114,7 @@ def repo_name(repo: Path) -> str:
     main = next((line[len("worktree ") :].strip() for line in first if line[:9] == "worktree "), "")
     if not main:
         return name
-    with contextlib.suppress(OSError):
+    with contextlib.suppress(OSError, ValueError):  # ValueError: not in the locale's encoding
         if Path(main).resolve() == repo.resolve():
             return name
     found = Path(main).name

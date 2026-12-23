@@ -44,7 +44,8 @@ main { max-width: 1200px; margin: 0 auto; padding: 0 16px 48px; min-width: 0; }
 .cell.dir { border-color: var(--line); color: var(--muted); }
 .cell.dir > .n { font-weight: 600; color: var(--muted); }
 #crumbs { margin: 0 0 8px; color: var(--muted); }
-#crumbs a { color: var(--accent); cursor: pointer; text-decoration: none; }
+#crumbs button { all: unset; color: var(--accent); cursor: pointer; min-height: 24px; }
+#crumbs button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 aside { overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px;
   align-self: start; }
 @media (min-width: 901px) {
@@ -146,9 +147,10 @@ footer { color: var(--muted); font-size: 12px; margin-top: 32px; }
   <p class="show-sm sub">Some columns are hidden on narrow screens. Tap a row for its sessions, events and signals.</p>
   <input type="search" id="filter" placeholder="Filter files and commands…" aria-label="Filter hotspots">
   <div class="tablewrap" style="margin-top:8px"><table id="table"><thead><tr>
-    <th scope="col" data-sort="path"><button type="button" class="sortbtn">Path or command</button></th><th scope="col" class="num" data-sort="score" aria-sort="descending"><button type="button" class="sortbtn">Score</button></th><th scope="col" class="num hide-sm" data-sort="sessions"><button type="button" class="sortbtn">Sessions</button></th><th scope="col" class="num hide-sm" data-sort="events"><button type="button" class="sortbtn">Events</button></th><th scope="col" class="num" data-sort="est_minutes_lost"><button type="button" class="sortbtn">Time lost</button></th><th scope="col" class="hide-sm">Top signals</th><th scope="col" data-sort="confidence"><button type="button" class="sortbtn">Confidence</button></th>
+    <th scope="col" data-sort="path"><button type="button" class="sortbtn">Path or command</button></th><th scope="col" class="num" data-sort="score" aria-sort="descending"><button type="button" class="sortbtn">Score</button></th><th scope="col" class="num hide-sm" data-sort="sessions"><button type="button" class="sortbtn">Sessions</button></th><th scope="col" class="num hide-sm" data-sort="events"><button type="button" class="sortbtn">Events</button></th><th scope="col" class="num" data-sort="est_minutes_lost"><button type="button" class="sortbtn">Time lost</button></th><th scope="col" class="hide-sm" style="padding-top:12px">Top signals</th><th scope="col" data-sort="confidence"><button type="button" class="sortbtn">Confidence</button></th>
   </tr></thead><tbody></tbody></table></div>
   <section id="unattr" hidden><h2 id="unattr-h">Not tied to a file or command</h2><div id="unattr-list"></div></section>
+  <section id="costshape" hidden><h2 id="costshape-h"></h2><div class="tablewrap"><table id="costshape-table"><thead><tr><th scope="col">Session or agent</th></tr></thead><tbody></tbody></table></div><p class="sub" id="costshape-note"></p></section>
   <footer id="footer"></footer>
 </main>
 <script id="data" type="application/json">__DATA__</script>
@@ -276,7 +278,7 @@ footer { color: var(--muted); font-size: 12px; margin-top: 32px; }
   if (t.strong_events !== undefined && weak > 0) t = Object.assign({}, t, { friction_events: t.strong_events, weak_events: weak });
   [["sessions", "agent session", "agent sessions"], ["tool_calls", "tool call", "tool calls"],
    ["friction_events", "friction event", "friction events"], ["est_minutes_lost", "est. time lost", "est. time lost"],
-   ["corrections", "human correction", "human corrections"], ["files_affected", "file affected", "files affected"]]
+   ["corrections", "human correction", (R.totals || {}).human_messages === 0 ? "human corrections (nobody typed in these sessions)" : "human corrections"], ["files_affected", "file affected", "files affected"]]
     .forEach(function (p) {
       var box = el("div", { class: "stat" });
       box.appendChild(el("b", null, p[0] === "est_minutes_lost" ? (Number(t[p[0]]) > 0 ? mins(t[p[0]]) : "n/a") : (t[p[0]] || 0)));
@@ -501,7 +503,8 @@ footer { color: var(--muted); font-size: 12px; margin-top: 32px; }
     stack.forEach(function (n, i) {
       if (i) crumbs.appendChild(document.createTextNode(" / "));
       var up = i > 1 ? String(stack[i - 1].path || "") : "", p = String(n.path || n.name || "");
-      var a = el("a", null, i === 0 ? (repo.name || "repo") : (up && p.indexOf(up + "/") === 0 ? p.slice(up.length + 1) : p));
+      var here = i === stack.length - 1;
+      var a = el("button", here ? { type: "button", "aria-current": "true" } : { type: "button" }, i === 0 ? (repo.name || "repo") : (up && p.indexOf(up + "/") === 0 ? p.slice(up.length + 1) : p));
       a.addEventListener("click", function () { stack = stack.slice(0, i + 1); draw(n); });
       crumbs.appendChild(a);
     });
@@ -536,7 +539,12 @@ footer { color: var(--muted); font-size: 12px; margin-top: 32px; }
           else { var hs = byPath["file:" + r.n.path]; if (hs) showItem(hs); else showDir(r.n); }
         }
         c.addEventListener("click", activate);
-        c.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(e); } });
+        c.addEventListener("keydown", function (e) {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault(); activate(e);
+          // zooming redraws the map: keep the keyboard on it, at the directory just opened
+          if (isDir && crumbs.lastChild) crumbs.lastChild.focus();
+        });
         map.appendChild(c);
         if (nest) layout(r.n, r.x + 3, r.y + 18, r.w - 6, r.h - 21, depth + 1);
       });
@@ -648,6 +656,22 @@ footer { color: var(--muted); font-size: 12px; margin-top: 32px; }
     var inView = byScore.filter(function (h) { return h.kind !== "command"; });
     showItem((inView.length ? inView : byScore)[0]);
   }
+
+  // Where the tokens went: text made by the same code as the other formats.
+  (function () {
+    var c = R.cost_shape_text || {}, rows = c.rows || [];
+    if (!rows.length) return;
+    document.getElementById("costshape").hidden = false;
+    document.getElementById("costshape-h").textContent = c.heading;
+    document.getElementById("costshape-note").textContent = c.note;
+    var table = document.getElementById("costshape-table");
+    c.columns.forEach(function (name) { table.tHead.rows[0].appendChild(el("th", { scope: "col", class: "num" }, name)); });
+    rows.forEach(function (row) {
+      var tr = el("tr");
+      row.forEach(function (cell, i) { tr.appendChild(i ? el("td", { class: "num" }, cell) : el("th", { scope: "row" }, cell)); });
+      table.tBodies[0].appendChild(tr);
+    });
+  })();
 
   var tool = R.tool || {};
   document.getElementById("footer").textContent = "Generated by agent-friction " + (tool.version || "") +

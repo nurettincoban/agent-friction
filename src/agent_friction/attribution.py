@@ -249,7 +249,10 @@ class PathResolver:
 
 #: Commands that only prepare the environment; never what a command line is "about".
 SETUP_PROGRAMS = frozenset(
-    {"cd", "export", "source", ".", "set", "pushd", "popd", "unset", "true", ":", "echo"}
+    {"Set-Location", "Push-Location", "Pop-Location", "Set-Variable", "Import-Module"}
+    | {"Write-Host", "Write-Output", "Write-Error", "Write-Warning", "Write-Verbose"}
+    | {"Set-StrictMode", "Set-ExecutionPolicy", "Start-Transcript", "Stop-Transcript"}
+    | {"cd", "export", "source", ".", "set", "pushd", "popd", "unset", "true", ":", "echo"}
     | {"exit", "return", "break", "continue", "shift", "local", "read", "printf", "wait"}
 )
 #: Prefixes stripped in front of the real program.
@@ -372,6 +375,15 @@ INSPECTION_PROGRAMS = frozenset(
     | {"sed", "sort", "uniq", "cut", "tr", "less", "more", "printf", "date", "env", "printenv"}
     | {"hash", "pgrep", "pidof", "nc", "ss", "netstat", "whoami", "id", "uname", "hostname"}
     | {"ag", "ack", "fd", "fdfind", "pg_isready", "ping", "dig", "nslookup", "host"}
+    # PowerShell: `npm test | Select-Object -Last 20` is `npm test`, as with `| tail -20`
+    | {"Get-ChildItem", "Get-Content", "Get-Item", "Get-ItemProperty", "Get-Location"}
+    | {"Get-Command", "Get-Process", "Get-Date", "Get-FileHash", "Get-Member", "Get-Variable"}
+    | {"Get-NetTCPConnection", "Get-Job", "Get-Service", "Test-Path", "Test-Connection"}
+    | {"Resolve-Path", "Split-Path", "Join-Path", "Start-Sleep", "Compare-Object"}
+    | {"Where-Object", "ForEach-Object", "Group-Object", "ConvertFrom-Json", "ConvertTo-Json"}
+    | {"ConvertFrom-Csv", "ConvertTo-Csv", "Select-String", "Select-Object", "Sort-Object"}
+    | {"Measure-Object", "Out-String", "Out-Host", "Out-Null", "Out-File", "Tee-Object"}
+    | {"Format-Table", "Format-List", "Format-Wide"}
 )
 #: Read-only subcommands of otherwise significant programs.
 INSPECTION_KEYS = frozenset(
@@ -392,18 +404,39 @@ INSPECTION_KEYS = frozenset(
 _NOT_INSPECTION_FLAGS = ("-i", "--in-place")
 _IN_PLACE_EDITORS = frozenset({"sed", "awk", "sort"})
 #: Filters whose exit status 1 means "nothing matched / differs", not "failed".
-MATCH_FILTERS = frozenset({"grep", "egrep", "fgrep", "rg", "diff", "cmp", "test", "[", "[["})
+MATCH_FILTERS = frozenset(
+    {"grep", "egrep", "fgrep", "rg", "diff", "cmp", "test", "[", "[[", "Select-String"}
+)
 #: Programs that only trim or count another command's output at the end of a pipeline.
 OUTPUT_TRIMMERS = frozenset(
     {"head", "tail", "wc", "sort", "uniq", "less", "more", "cut", "tr", "column", "nl"}
+    | {"Select-Object", "Sort-Object", "Measure-Object", "Where-Object", "ForEach-Object"}
+    | {"Out-String", "Out-Host", "Out-Null", "Out-File", "Tee-Object"}
+    | {"Format-Table", "Format-List", "Format-Wide"}
 )
 #: Filesystem housekeeping: rarely the reason a chain of commands failed.
 HOUSEKEEPING_PROGRAMS = frozenset(
     {"mkdir", "touch", "rm", "rmdir", "cp", "mv", "chmod", "chown", "ln", "tee"}
+    | {"New-Item", "Remove-Item", "Copy-Item", "Move-Item", "Rename-Item"}
+    | {"Set-Content", "Add-Content", "Clear-Content", "Stop-Process"}
+)
+#: PowerShell's names, by their case-folded form.
+_CMDLETS = {
+    name.casefold(): name
+    for name in SETUP_PROGRAMS | INSPECTION_PROGRAMS | HOUSEKEEPING_PROGRAMS
+    if "-" in name and name[0].isupper()
+}
+_CMDLET_VERBS = frozenset(
+    {"add", "clear", "compare", "convert", "convertfrom", "convertto", "copy", "enter", "exit"}
+    | {"expand", "export", "find", "foreach", "format", "get", "group", "import", "install"}
+    | {"invoke", "join", "measure", "move", "new", "out", "pop", "push", "read", "register"}
+    | {"remove", "rename", "resolve", "restart", "save", "select", "send", "set", "sort"}
+    | {"split", "start", "stop", "tee", "test", "update", "wait", "where", "write"}
 )
 #: Steps a human is most likely objecting to when declining a command line.
 DESTRUCTIVE_PROGRAMS = frozenset(
     {"rm", "rmdir", "mv", "dd", "truncate", "shred", "chmod", "chown", "kill", "pkill", "mkfs"}
+    | {"Remove-Item", "Move-Item", "Clear-Content", "Stop-Process"}
 )
 DESTRUCTIVE_KEYS = frozenset(
     {"git push", "git reset", "git clean", "git checkout", "git restore", "git rebase"}
@@ -603,11 +636,25 @@ def _segments(tokens: Sequence[str]) -> list[_Segment]:
     return segments
 
 
+_PS_VARIABLE_RE = re.compile(r"\$(?:env:)?\w+(?:=.*)?$|\$\?$", re.S | re.I)
+#: Variables that hold how the last command went or the item in hand; never a command.
+_PS_STATUS = frozenset({"$lastexitcode", "$?", "$_"})
+
+
 def _strip_prefixes(words: Sequence[str]) -> list[str]:
     """Drop shell keywords, ``VAR=value`` assignments and wrappers in front of a command."""
     out = list(words)
     while out:
         head = out[0]
+        if head[:1] == "$" and _PS_VARIABLE_RE.match(head):
+            # PowerShell: `$env:CI='1'; npm test`, `$out = npm test`, `if ($LASTEXITCODE ...)`
+            if "=" in head or head.casefold() in _PS_STATUS:
+                return []
+            if out[1:2] == ["="]:
+                out = out[2:]
+                if len(out) < 2 or not re.match(r"[A-Za-z.&]", out[0]) or out[1][:1] in "+*/%=":
+                    return []  # a value, not a command
+                continue
         if head in _KEYWORD_ONLY:
             return []
         if head in _KEYWORD_PREFIXES or _ENV_ASSIGN_RE.match(head):
@@ -780,11 +827,22 @@ def _strip_wrapper(wrapper: str, rest: list[str]) -> list[str]:
 _WINDOWS_SUFFIX_RE = re.compile(r"(?<=[^/.])\.(?:cmd|exe|bat)$", re.I)
 
 
+#: ``Select-Object``: a PowerShell command. None is a program a POSIX shell could find.
+_CMDLET_RE = re.compile(r"[A-Za-z]+-[A-Z][A-Za-z]+")
+
+
+def is_cmdlet(name: str) -> bool:
+    """Is ``name`` a PowerShell cmdlet by its shape (``Verb-Noun``) or by a known name?"""
+    return name.casefold() in _CMDLETS or bool(
+        _CMDLET_RE.fullmatch(name) and name.split("-")[0].casefold() in _CMDLET_VERBS
+    )
+
+
 def _program_name(word: str) -> str:
     """Basename for absolute/vendored executables, cleaned relative path for repo scripts."""
     word = _WINDOWS_SUFFIX_RE.sub("", to_posix(word))
     if "/" not in word:
-        return word
+        return _CMDLETS.get(word.casefold(), word)  # PowerShell ignores case
     parts = [p for p in word.split("/") if p not in ("", ".")]
     if not parts:
         return word
@@ -1097,23 +1155,39 @@ def _workspace(program: str, args: Sequence[str]) -> str:
 _NOT_A_COMMAND = frozenset("-=+,;:%^*?#@)]}")
 
 
+#: Programs that change the directory the rest of the line runs in.
+MOVE_PROGRAMS = frozenset({"cd", "pushd", "Set-Location", "Push-Location"})
+
+
+def _nested_script(program: str, words: Sequence[str]) -> str:
+    """The script given to ``bash -c '...'`` or ``pwsh -NoProfile -Command "..."``."""
+    if program in SHELLS:
+        return words[2] if len(words) > 2 and words[1] in ("-c", "-lc", "-ic") else ""
+    if program.casefold() in ("powershell", "pwsh"):
+        for i, word in enumerate(words[1:], 1):
+            if word.casefold() in ("-c", "-command"):
+                rest = words[i + 1 :]
+                return " ".join(rest)
+    return ""
+
+
 def _steps(command: str, depth: int = 0, moves: tuple[str, ...] = ()) -> list[Step]:
     steps: list[Step] = []
     for segment in _segments(_tokenize(command)):
         words = _strip_prefixes(segment)
         if not words or words[0][:1] in _NOT_A_COMMAND:
             continue  # `-----END`, `=value`: a line of data, not a command word
+        if words[0][:1] in "\"'" or words[0][-1:] == ":" != words[0] or words[1:2] == ["="]:
+            # `"limiterDb": 1`, `"limiterDb" = 1`: a key in a JSON object or a PowerShell
+            # hashtable. A quote is only left in a word when the line's quotes do not pair up.
+            continue
         program = _program_name(words[0]).rsplit("/", 1)[-1]
-        if program in ("cd", "pushd"):
+        if program in MOVE_PROGRAMS:
             target = next((w for w in words[1:] if not w.startswith("-") or w == "-"), "~")
             moves = (*moves, target)
-        if (
-            program in SHELLS
-            and depth < _MAX_NESTING
-            and len(words) > 2
-            and words[1] in ("-c", "-lc", "-ic")
-        ):
-            nested = _steps(words[2], depth + 1, moves)
+        script = _nested_script(program, words) if depth < _MAX_NESTING else ""
+        if script:
+            nested = _steps(script, depth + 1, moves)
             if nested:
                 steps.extend(nested)
                 continue

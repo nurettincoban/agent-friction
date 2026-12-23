@@ -479,6 +479,32 @@
       "turns": []
     }
   ],
+  "cost_shape": {
+    "cache_read": 1876800,
+    "fresh": 143220,
+    "groups": [
+      {
+        "cache_read": 1876800,
+        "fresh": 143220,
+        "label": "main session",
+        "median_first_context": 15806,
+        "median_responses": 15,
+        "peak_context": 44306,
+        "responses": 70,
+        "transcripts": 5
+      }
+    ],
+    "long": {
+      "cache_read": 0,
+      "over_responses": 50,
+      "transcripts": 0
+    },
+    "median_first_context": 15806,
+    "median_responses": 15,
+    "peak_context": 44306,
+    "responses": 70,
+    "transcripts": 5
+  },
   "directories": [
     {
       "agent_commits": 0,
@@ -1423,6 +1449,7 @@
     "events_outside_repo": 0,
     "files_affected": 5,
     "friction_events": 33,
+    "human_messages": 11,
     "probable_corrections": 0,
     "sessions": 6,
     "sessions_outside_repo": 0,

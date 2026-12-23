@@ -13,8 +13,12 @@ from importlib.resources import files
 from typing import Any
 
 from agent_friction.report._common import (
+    COST_SHAPE_COLUMNS,
+    COST_SHAPE_HEADING,
     PASTE_NOTE,
     TOKENS_NOTE,
+    cost_shape_note,
+    cost_shape_rows,
     paste_deny,
     paste_lines,
     paste_settings_json,
@@ -52,5 +56,11 @@ def render_html(result: dict[str, Any]) -> str:
             "replay": [f"{rule}: replayed, {what}." for rule, what in paste_deny(result)],
         },
         "tokens_note": TOKENS_NOTE,
+        "cost_shape_text": {
+            "heading": COST_SHAPE_HEADING,
+            "columns": COST_SHAPE_COLUMNS,
+            "rows": cost_shape_rows(result),
+            "note": cost_shape_note(result),
+        },
     }
     return _template().replace("__DATA__", _embed_json(shown))

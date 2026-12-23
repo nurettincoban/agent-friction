@@ -4300,9 +4300,13 @@ def test_powershell_saying_a_path_is_not_there_is_a_path_miss(tmp_path: Path) ->
     )
     there.bash("Get-Content /etc/x", powershell_missing("Get-Content", "/etc/x"), exit_code=1)
     assert detect(there.read(A), tmp_path) == []
-    # ... and any other error of a cmdlet is still a command failing
+    # ... any other error of a cmdlet that acts is still a command failing, and one that
+    # only looks is a probe, as `cat` is
+    denied = "Publish-Module : Access to the path '/repo/src/a.py' is denied."
+    assert one("Publish-Module src", denied).signal == signals.COMMAND_FAILURE
     denied = "Get-Content : Access to the path '/repo/src/a.py' is denied."
-    assert one("Get-Content src/a.py", denied).signal == signals.COMMAND_FAILURE
+    s = Session().user("go").bash("Get-Content src/a.py", denied, exit_code=1).read(A)
+    assert detect(s, tmp_path) == []
 
 
 # ---- round 25 ------------------------------------------------------------------------

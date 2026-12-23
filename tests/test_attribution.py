@@ -975,3 +975,29 @@ def test_tool_family() -> None:
     assert family("make test") is family("just lint") is family("task build") is None
     assert family("pre-commit run") is None and family("scripts/test.py") is None
     assert family("pytest (backend/)") == "python"
+
+
+@pytest.mark.parametrize(
+    ("command", "key"),
+    [
+        ("npm test | Select-Object -Last 20", "npm test"),
+        ("npm test 2>&1 | select-object -last 20", "npm test"),
+        ("npm run build | Out-String", "npm run build"),
+        ("Set-Location web; npm test", "npm test"),
+        ("$env:CI='1'; npm test", "npm test"),
+        ("npm test; if ($LASTEXITCODE -ne 0) { exit 1 }", "npm test"),
+        ("$out = npm test", "npm test"),
+        ("$ErrorActionPreference = 'Stop'; dotnet test", "dotnet test"),
+        ('powershell -NoProfile -Command "npm test | Select-Object -Last 4"', "npm test"),
+        ("npm test | grep -i fail", "npm test"),
+        ("get-stuff-done run", "get-stuff-done"),  # a tool of that name, not a cmdlet
+    ],
+)
+def test_powershell_lines_are_named_after_the_command_they_run(command: str, key: str) -> None:
+    assert parse_command(command).key == key
+
+
+def test_data_is_not_a_command() -> None:
+    assert parse_command('$body = @{\n  "limiterDb" = 1\n}').key == ""
+    assert parse_command('"limiterDb": 1, "it').key == ""  # quotes that do not pair up
+    assert parse_command('"./my tool" --version').key == "my tool"

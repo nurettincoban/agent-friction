@@ -122,13 +122,23 @@ def render_prompt(result: dict[str, Any]) -> str:
     span = ""
     if window.get("start") or window.get("end"):
         span = f", {str(window.get('start') or '…')[:10]} to {str(window.get('end') or '…')[:10]}"
+    sessions = int(totals.get("sessions", 0) or 0)
+    found = (
+        "found where agents lost time, made mistakes or were corrected by a human. Below is "
+        "what it recommends changing, strongest evidence first. Each item says what it rests on."
+        if any(
+            isinstance(rec, dict)
+            for h in all_items(result)
+            for rec in h.get("recommendations") or []
+        )
+        or result.get("recommendations")
+        else "found nothing it recommends changing."
+    )
     out = [
         f"# Reduce agent friction in {repo.get('name', 'this repository')}",
         "",
-        f"agent-friction read {plural(int(totals.get('sessions', 0) or 0), 'agent session')} "
-        f"in this repository{span}, and found where agents lost time, made mistakes or were "
-        "corrected by a human. Below is what it recommends changing, strongest evidence "
-        "first. Each item says what it rests on.",
+        f"agent-friction read {plural(sessions, 'agent session')} "
+        f"in this repository{span}, and {found}",
         "",
         _INSTRUCTIONS,
     ]

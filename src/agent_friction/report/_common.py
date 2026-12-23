@@ -6,6 +6,7 @@ import math
 import re
 from typing import Any
 
+from agent_friction.costshape import LONG_SHARE, MIN_TRANSCRIPTS
 from agent_friction.recommend import THIN_EVIDENCE_EVENTS
 from agent_friction.signals import OUTPUT_SIGNALS
 
@@ -65,6 +66,14 @@ def headline_lost(totals: dict[str, Any]) -> str:
     """The headline's time lost: "no time estimate" when no evidence carried any time."""
     minutes = float(totals.get("est_minutes_lost", 0) or 0)
     return f"~{fmt_minutes(minutes)} lost" if minutes > 0 else "no time estimate"
+
+
+def corrections_phrase(totals: dict[str, Any]) -> str:
+    """ "5 human corrections"; where nobody typed anything (subagents alone), that instead:
+    a 0 would say that nothing had to be corrected."""
+    if totals.get("human_messages") == 0 and int(totals.get("sessions", 0) or 0):
+        return "no human messages, so no corrections to find"
+    return plural(int(totals.get("corrections", 0) or 0), "human correction")
 
 
 def fmt_count(n: int) -> str:
@@ -148,6 +157,62 @@ def headline_tokens(result: dict[str, Any]) -> str:
     window = result.get("window") or {}
     where = "the window" if window.get("since") or window.get("until") else "the whole sessions"
     return f"{_pair(lost)} in the turns counted as lost, of {_pair(total)} in {where}"
+
+
+COST_SHAPE_HEADING = "Where the tokens went"
+#: The columns of the cost-shape table: heading, and the row's text.
+COST_SHAPE_COLUMNS = (
+    "transcripts",
+    "responses",
+    "first context",
+    "peak context",
+    "tokens",
+    "cache reads",
+)
+
+
+def cost_shape_rows(result: dict[str, Any]) -> list[list[str]]:
+    """The cost-shape table (label first), biggest reader of the cache first."""
+    shape = result.get("cost_shape")
+    out: list[list[str]] = []
+    for row in (shape.get("groups") or []) if isinstance(shape, dict) else []:
+        first = row.get("median_first_context")
+        out.append(
+            [
+                str(row.get("label", "")),
+                str(row.get("transcripts", 0)),
+                str(row.get("median_responses", 0)),
+                "?" if first is None else fmt_count(int(first)),
+                fmt_count(int(row.get("peak_context", 0) or 0)),
+                fmt_count(int(row.get("fresh", 0) or 0)),
+                fmt_count(int(row.get("cache_read", 0) or 0)),
+            ]
+        )
+    return out
+
+
+def cost_shape_note(result: dict[str, Any]) -> str:
+    """What the table says in a sentence, and how to read it; "" without usage."""
+    shape = result.get("cost_shape")
+    if not isinstance(shape, dict):
+        return ""
+    said = ""
+    long, reads = shape.get("long") or {}, int(shape.get("cache_read", 0) or 0)
+    count, all_of = int(long.get("transcripts", 0) or 0), int(shape.get("transcripts", 0) or 0)
+    share = int(long.get("cache_read", 0) or 0) / reads if reads else 0.0
+    if all_of >= MIN_TRANSCRIPTS and 0 < count < all_of and share >= LONG_SHARE:
+        said = (
+            f"{count} of {all_of} transcripts took more than "
+            f"{long.get('over_responses')} responses and account for "
+            f"{math.floor(share * 100)}% of all cache reads: every response reads the "
+            "conversation so far again, so shorter sessions, or a subagent for a long "
+            "side job, cost less than their length suggests. "
+        )
+    return said + (
+        "Responses and first context are medians per transcript (a subagent has its own). "
+        "The first context is the system prompt, tools, instruction files and task: every "
+        "later response reads it again. Whole sessions, not friction: it counts in no score."
+    )
 
 
 def fmt_minutes(minutes: float) -> str:

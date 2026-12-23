@@ -1452,7 +1452,15 @@ command's" below.
   command line itself contains one, a backslash before a name is read as a
   path separator, not as a POSIX escape: `python scripts\gen.py` is `python
   scripts/gen.py`, not `python scriptsgen.py`. Escaped quotes and spaces
-  stay escapes.
+  stay escapes. Cmdlets that look, trim or format (`Get-Content`,
+  `Select-Object`, `Out-String`, ...) are passed over like `cat` and `tail`:
+  `npm test | Select-Object -Last 20` is `npm test`; so are assignments
+  (`$env:CI='1'`, `$out = npm test`) and checks of `$LASTEXITCODE`, and
+  `pwsh -Command '...'` is named after what it runs. A cmdlet typed into
+  another shell (`Select-Object: command not found`) is advised as such: no
+  step that happened to run in between "sets it up".
+- *Data is not a command:* a key of a JSON object or a hashtable left at the
+  start of a line by quotes that do not pair up (`"limit": 1`) names nothing.
 - *Red, fix, green is not counted at all:* an ordinary or environment
   failure that is followed by an **edit** (Edit/Write, or a shell command
   that rewrites files: kinds 1 and 2 of ["What counts as a
