@@ -47,7 +47,31 @@ _HARNESS_TAGS = (
 _PEER_RE = re.compile(
     r"<((?:teammate|agent|peer|coordinator)-message)\b[^>]*>.*?(?:</\1>|\Z)", re.S
 )
-_REMINDER_RE = re.compile(rf"<({_HARNESS_TAGS})\b[^>]*>.*?</\1>", re.S)
+_REMINDER_OPEN_RE = re.compile(rf"<({_HARNESS_TAGS})\b[^>]*>")
+
+
+def _without_reminders(text: str) -> str:
+    """``text`` without the blocks the harness put into it. An opening tag with no closing
+    one is left alone; looking for it once per tag name keeps this linear."""
+    if "</" not in text:
+        return text
+    out: list[str] = []
+    at = 0
+    unclosed: set[str] = set()
+    for opening in _REMINDER_OPEN_RE.finditer(text):
+        tag = opening.group(1)
+        if opening.start() < at or tag in unclosed:
+            continue
+        closing = f"</{tag}>"
+        end = text.find(closing, opening.end())
+        if end < 0:
+            unclosed.add(tag)
+            continue
+        out.append(text[at : opening.start()])
+        at = end + len(closing)
+    out.append(text[at:])
+    return "".join(out)
+
 
 _TOOL_OPS = {
     "Read": model.OP_READ,
@@ -235,7 +259,7 @@ def _outcome(text: str, line: int, base: dict[str, Any], call_id: str = "") -> E
 
 
 def _user_text(text: str, line: int, base: dict[str, Any]) -> Event | None:
-    stripped = _REMINDER_RE.sub("", text).strip()
+    stripped = _without_reminders(text).strip()
     from_peer = _PEER_RE.search(stripped) is not None
     stripped = _PEER_RE.sub("", stripped).strip()
     if not stripped:
@@ -417,8 +441,14 @@ _USAGE_FIELDS = (
 )
 
 
+#: More tokens than any response can hold: a damaged transcript, not a count.
+MAX_TOKENS = 10**12
+
+
 def _count(value: object) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    if not isinstance(value, int) or isinstance(value, bool):
+        return 0
+    return value if 0 < value < MAX_TOKENS else 0
 
 
 def _record_usage(

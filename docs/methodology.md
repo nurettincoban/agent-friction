@@ -1133,9 +1133,11 @@ Transcripts contain secrets. The engine therefore:
   suspects the name; it is a pseudonym, not encryption;
 - redacts **before** truncating (default 240 characters), so a secret cannot
   be cut in half and slip through;
-- applies these rules, in order: private-key blocks; AWS access keys; vendor
+- applies these rules, in order: private-key blocks (also the end of one whose
+  beginning a tool cut off); AWS access keys; vendor
   API keys (Anthropic, OpenAI-style `sk-`, GitHub, GitLab, Slack, Google,
-  Stripe, npm, Hugging Face); JWTs; `Authorization:` header values;
+  Stripe, npm, Hugging Face, Shopify, DigitalOcean, PyPI, Telegram and others
+  with a prefix of their own); JWTs; `Authorization:` header values;
   `Bearer`/`Basic` credentials; credentials in URLs (`scheme://user:pass@`);
   `-u user:pass` / `--user`; `--password x` style flags; `password=`,
   `token:`, `api_key=`, `secret=` ... assignments, including URL query
@@ -1152,7 +1154,11 @@ Transcripts contain secrets. The engine therefore:
   names ending in `.internal`, `.local`, `.corp` or `.lan` (`db.internal`,
   `build01.corp`; not `settings.local.json` or `threading.local()`);
   `.netrc` entries (`machine h login u password X`, or a line that is only
-  `password X`); Slack and Discord webhook URLs; `openssl ... -k X` and
+  `password X`); secrets in escaped JSON, in `'password' => 'x'` and
+  `secret_key_base: x` settings and in XML (`<password>x</password>`,
+  `key="ApiKey" value="x"`); the secret argument of `gh secret set --body`,
+  `--from-literal=`, `vault kv put`, `git config ...password`, `ssh-keygen -N`,
+  `sqlplus user/x`, `echo x | sudo -S` and similar; Slack and Discord webhook URLs; `openssl ... -k X` and
   `-pass pass:X` / `-passin` / `-passout`;
   hex strings of 32+ characters, **except** strings of exactly 40 lower-case
   hex digits, which are git commit ids and are kept; bare 40-character

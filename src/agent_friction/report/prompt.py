@@ -15,6 +15,7 @@ from typing import Any
 from agent_friction.report._common import (
     agent_tool_rules,
     all_items,
+    defused,
     fmt_minutes,
     is_agent_tool,
     is_thin,
@@ -85,7 +86,7 @@ def _cited(item: dict[str, Any], rec: dict[str, Any]) -> list[str]:
         if said in seen:
             continue
         seen.add(said)
-        out.append(f"- {ev.get('summary', '')}")
+        out.append(f"- {defused(str(ev.get('summary', '')))}")
         excerpt = str(ev.get("excerpt") or "").strip()
         if excerpt:
             if len(excerpt) > EXCERPT_CHARS:
@@ -162,7 +163,7 @@ def render_prompt(result: dict[str, Any]) -> str:
             "",
             f"Based on: {_basis(item, rec)}.",
             "",
-            str(rec.get("detail", "")).strip(),
+            defused(str(rec.get("detail", "")).strip()),
             "",
             *([tool_said(item, rec), ""] if tool_said(item, rec) else []),
         ]
@@ -175,7 +176,7 @@ def render_prompt(result: dict[str, Any]) -> str:
             out += [
                 f"## {n}. The whole repository: {rec.get('title', '')}",
                 "",
-                str(rec.get("detail", "")).strip(),
+                defused(str(rec.get("detail", "")).strip()),
                 "",
             ]
     lines = paste_lines(result)

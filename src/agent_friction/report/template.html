@@ -250,28 +250,8 @@ footer { color: var(--muted); font-size: 12px; margin-top: 32px; }
     var box = el("div", { class: "rec sub" }); box.appendChild(rich("b", r.title)); box.appendChild(rich("span", r.detail));
     document.getElementById("stats").insertAdjacentElement("afterend", box);
   });
-  var notCounted = [];
-  if (Number(t.dropped_red_runs) > 0) {
-    notCounted.push("Not counted: " + plural(t.dropped_red_runs, "failed run") + " of normal work (the agent fixed the failure, or was only waiting and polled until it passed; ~" +
-      mins(t.dropped_minutes) + " of run time).");
-  }
-  if (Number(t.events_outside_repo) > 0) {
-    var nearby = Math.min(Number(t.events_outside_repo), Number(t.events_elsewhere_in_repo) || 0);
-    var far = Number(t.events_outside_repo) - nearby;
-    var places = [];
-    if (nearby) places.push(plural(nearby, "declined, denied, or failed call") +
-      " that acted elsewhere in the repository, outside the scanned directory");
-    if (far) places.push(plural(far, nearby ? "call" : "declined, denied, or failed call") +
-      " that acted outside this repository");
-    notCounted.push((notCounted.length ? "Also not" : "Not") + " counted: " + places.join(" and ") + ".");
-  }
-  if (Number(t.untimed_sessions_excluded) > 0) {
-    notCounted.push((notCounted.length ? "Also not" : "Not") + " counted: " +
-      plural(t.untimed_sessions_excluded, "session") + " with no timestamps, which cannot be placed in this time window.");
-  }
-  if (R.corrections_note) notCounted.push(R.corrections_note);
-  if (notCounted.length) {
-    document.getElementById("stats").insertAdjacentElement("afterend", el("p", { class: "sub" }, notCounted.join(" ")));
+  if (R.left_out_note) {
+    document.getElementById("stats").insertAdjacentElement("afterend", el("p", { class: "sub" }, R.left_out_note));
   }
   if (t.tool_calls_in_repo !== undefined) t.tool_calls = t.tool_calls_in_repo;
   // The headline counts what can be acted on; weak signals are named beside it.

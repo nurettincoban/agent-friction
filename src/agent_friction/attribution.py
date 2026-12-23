@@ -26,6 +26,11 @@ from agent_friction.redact import redact
 
 _DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _MAX_PATH_CHARS = 1024
+_MAX_ABSOLUTE_CHARS = 4096
+_MAX_PATH_DEPTH = 128
+#: Simple commands read of one line; a longer line is data, not something anyone typed.
+_MAX_SEGMENTS = 2000
+_MAX_WRAPPERS = 50
 #: A Windows drive as Git Bash (``/c/Users``), WSL (``/mnt/c/Users``) and Cygwin
 #: (``/cygdrive/c/Users``) spell it.
 _UNIX_DRIVE_RE = re.compile(r"^/(?:mnt/|cygdrive/)?([A-Za-z])(?=/|$)")
@@ -112,7 +117,11 @@ class PathResolver:
             drive = _UNIX_DRIVE_RE.match(path)
             if drive is not None:
                 path = f"{drive.group(1).upper()}:/{path[drive.end() :].lstrip('/')}"
-        return posixpath.normpath(path)
+        path = posixpath.normpath(path)
+        # No file system holds such a path: a damaged or hostile line, not a place.
+        if len(path) > _MAX_ABSOLUTE_CHARS or path.count("/") > _MAX_PATH_DEPTH:
+            return None
+        return path
 
     def _relative(self, absolute: str) -> str | None:
         for root in self.roots:
@@ -651,7 +660,9 @@ _PS_STATUS = frozenset({"$lastexitcode", "$?", "$_"})
 def _strip_prefixes(words: Sequence[str]) -> list[str]:
     """Drop shell keywords, ``VAR=value`` assignments and wrappers in front of a command."""
     out = list(words)
-    while out:
+    for _ in range(_MAX_WRAPPERS):
+        if not out:
+            break
         head = out[0]
         if head[:1] == "$" and _PS_VARIABLE_RE.match(head):
             # PowerShell: `$env:CI='1'; npm test`, `$out = npm test`, `if ($LASTEXITCODE ...)`
@@ -862,6 +873,9 @@ def _looks_like_script(word: str) -> bool:
     return not word.startswith("-") and ("/" in word or bool(_SCRIPT_RE.search(word)))
 
 
+_SECRET_OPTION_RE = re.compile(r"--?(?:[\w-]+-)?(?:token|password|passwd|secret|api-?key)$", re.I)
+
+
 def _skip_options(tool: str, rest: Sequence[str]) -> list[str]:
     """Drop the options a subcommand tool takes before its subcommand."""
     takes_value = VALUE_OPTIONS["*"] | VALUE_OPTIONS.get(tool, frozenset())
@@ -870,7 +884,9 @@ def _skip_options(tool: str, rest: Sequence[str]) -> list[str]:
         option = out.pop(0)
         if option == "--":
             break
-        if option in takes_value and out and not out[0].startswith("-"):
+        if _SECRET_OPTION_RE.match(option) and out:
+            out.pop(0)  # `make --token abc123 deploy`: the value is no target
+        elif option in takes_value and out and not out[0].startswith("-"):
             # ``-j`` and friends take an optional value: only swallow what looks like one
             if option in ("-j", "--jobs", "-l") and not out[0].isdigit():
                 continue
@@ -1182,7 +1198,7 @@ def _nested_script(program: str, words: Sequence[str]) -> str:
 
 def _steps(command: str, depth: int = 0, moves: tuple[str, ...] = ()) -> list[Step]:
     steps: list[Step] = []
-    for segment in _segments(_tokenize(command)):
+    for segment in _segments(_tokenize(command))[:_MAX_SEGMENTS]:
         words = _strip_prefixes(segment)
         if not words or words[0][:1] in _NOT_A_COMMAND:
             continue  # `-----END`, `=value`: a line of data, not a command word

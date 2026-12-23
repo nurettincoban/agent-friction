@@ -496,6 +496,12 @@ def find_dir(result: dict[str, Any], target: str) -> dict[str, Any] | None:
     return walk(tree) if isinstance(tree, dict) else None
 
 
+def defused(text: str) -> str:
+    """Quoted text in a Markdown file meant for an agent: as it was written, except that it
+    loads no image and is no HTML when somebody opens the file in a viewer."""
+    return re.sub(r"<(?=[A-Za-z/!])", r"\\<", re.sub(r"!(?=\[)", r"!\\", text))
+
+
 def dropped_note(result: dict[str, Any]) -> str | None:
     """One line on red runs left out as normal work, so the headline floor is auditable."""
     totals = result.get("totals", {})
@@ -527,6 +533,14 @@ def dropped_note(result: dict[str, Any]) -> str | None:
         parts.append(
             f"{'Also not' if parts else 'Not'} counted: {plural(untimed, 'session')} with no "
             "timestamps, which cannot be placed in this time window."
+        )
+    sources = [s for s in result.get("sources") or [] if isinstance(s, dict)]
+    skipped = sum(int(s.get("skipped_lines", 0) or 0) for s in sources)
+    if skipped:
+        parts.append(
+            f"{plural(skipped, 'transcript line')} could not be parsed and "
+            f"{'was' if skipped == 1 else 'were'} skipped, so events may be missing (see "
+            "sources in --format json)."
         )
     return " ".join(parts) or None
 

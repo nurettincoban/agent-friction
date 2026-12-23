@@ -12,9 +12,11 @@ import fnmatch
 import posixpath
 import re
 import statistics
+from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import lru_cache
 
 from agent_friction import model
 from agent_friction.adapters.common import QUESTION_TOOL_RE, strip_error_tags
@@ -61,6 +63,7 @@ from agent_friction.attribution import (
     written_file,
 )
 from agent_friction.model import Event, Finding, Stream, Target
+from agent_friction.redact import redact
 
 
 @dataclass(frozen=True)
@@ -191,7 +194,17 @@ PROBE_FILE_RE = re.compile(
     r")$",
     re.I,
 )
-_FILE_NAME_RE = re.compile(r"[\w.-]*[A-Za-z][\w.-]*")
+_FILE_NAME_RE = re.compile(r"[\w.-]+")
+#: Longer words name no file anyone looks for.
+MAX_FILE_NAME_CHARS = 255
+#: Empty searches a later write can still explain, and edits a later search can confirm.
+MAX_PENDING_SEARCHES = 200
+
+
+@lru_cache(maxsize=65536)
+def _is_probe_file(word: str) -> bool:
+    return PROBE_FILE_RE.search(word) is not None
+
 
 CATALOG: tuple[SignalDef, ...] = (
     SignalDef(
@@ -1189,9 +1202,10 @@ HYGIENE_PATTERN_RE = re.compile(
 _SEARCH_WORD_RE = re.compile(r"[A-Z]?[a-z0-9]{2,}|[A-Z]{3,}")
 
 
-def _search_words(text: str) -> set[str]:
+@lru_cache(maxsize=4096)
+def _search_words(text: str) -> frozenset[str]:
     """The words of a search pattern or path (``RefundPolicy`` -> refund, policy)."""
-    return {w.casefold() for w in _SEARCH_WORD_RE.findall(text) if len(w) >= 4}
+    return frozenset(w.casefold() for w in _SEARCH_WORD_RE.findall(text) if len(w) >= 4)
 
 
 #: Where a build target or script the agent asked for turned out not to exist.
@@ -2488,16 +2502,83 @@ def _epoch(event: Event | None) -> float | None:
     return event.ts.timestamp() if event is not None and event.ts is not None else None
 
 
+#: Escapes that stand for one plain character: ``\\.``, ``\\(``, ``\\-``.
+_PLAIN_ESCAPE_RE = re.compile(r"[^A-Za-z0-9]")
+
+
+@lru_cache(maxsize=4096)
+@lru_cache(maxsize=4096)
+def _literals(pattern: str) -> tuple[tuple[str, ...], ...]:
+    """What a search pattern asks for in plain text, per alternative: ``class (\\w+)Client\\(|
+    make_client`` -> ``(("class ", "Client("), ("make_client",))``.
+
+    The pattern was written for ripgrep, which runs in linear time. Python's ``re`` does
+    not: an ordinary ``(\\w+\\s*)+\\(`` can take it hours on one line, with no way to stop
+    it. So no pattern from a transcript is ever run; the fixed parts of it are enough to
+    tell whether a later edit is about the same name.
+    """
+    alternatives: list[tuple[str, ...]] = []
+    runs: list[str] = []
+    run = ""
+    depth = 0
+    at = 0
+
+    def flush() -> None:
+        nonlocal run
+        if run:
+            runs.append(run)
+        run = ""
+
+    while at < len(pattern):
+        char = pattern[at]
+        at += 1
+        plain = ""
+        if char == "\\" and at < len(pattern):
+            if _PLAIN_ESCAPE_RE.match(pattern[at]):
+                plain = pattern[at]
+            at += 1
+        elif char == "[":
+            end = pattern.find("]", at + 1)
+            at = end + 1 if end >= 0 else len(pattern)
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif char == "|" and depth == 0:
+            flush()
+            alternatives.append(tuple(runs))
+            runs = []
+            continue
+        elif char in "?*{":
+            run = run[:-1]  # what stands before it may be absent
+            if char == "{":
+                end = pattern.find("}", at)
+                at = end + 1 if end >= 0 else at
+        elif char not in ".^$+|":
+            plain = char
+        if plain and depth == 0:
+            run += plain
+        else:
+            flush()
+    flush()
+    alternatives.append(tuple(runs))
+    kept = (tuple(run for run in runs if run.strip()) for runs in alternatives)
+    # two characters are in every file
+    return tuple(runs for runs in kept if any(len(run) >= 3 for run in runs))
+
+
 def _text_matches(pattern: str, text: str) -> bool:
     """Does written ``text`` contain what an earlier search looked for?"""
-    if not text:
+    if not text or not pattern:
         return False
     if pattern in text:
         return True
-    try:
-        return re.search(pattern, text) is not None
-    except re.error:
-        return False
+    for runs in _literals(pattern):
+        if all(run in text for run in runs) and (
+            len(runs) == 1 or any(all(run in line for run in runs) for line in text.split("\n"))
+        ):
+            return True
+    return False
 
 
 def _said_anything(output: str) -> bool:
@@ -2895,7 +2976,8 @@ class _Detector:
         self.nearby: list[int] = []
         #: Calls a hook or a rule refused: the finding, the call, the command key refused.
         self.refused: list[tuple[Finding, _Action, str]] = []
-        self._durations: dict[str, list[tuple[_Action, float]]] = {}
+        self._durations: dict[str, list[float]] = {}
+        self._sorted_durations: dict[str, list[float]] = {}
         #: Red runs taken off the record: (transcript line, seconds the run took, reason)
         self.dropped: list[tuple[int, float, str]] = []
         self.state = _State()
@@ -3004,11 +3086,26 @@ class _Detector:
             return called
         if result.prompted:
             return ended
-        others = [
-            d for a, d in self._durations.get(self._duration_key(action), ()) if a is not action
-        ]
-        bound = max(statistics.median(others) if others else 0.0, UNATTENDED_RUN_SECONDS)
+        usual = self._usual_duration(self._duration_key(action), ended - called)
+        bound = max(usual, UNATTENDED_RUN_SECONDS)
         return max(called, ended - bound)
+
+    def _usual_duration(self, key: str, own: float) -> float:
+        """The median time ``key`` took in its other runs (all but one that took ``own``)."""
+        if key not in self._sorted_durations:
+            self._sorted_durations[key] = sorted(self._durations.get(key, ()))
+        times = self._sorted_durations[key]
+        at = bisect_left(times, own)
+        if at == len(times) or times[at] != own:
+            return statistics.median(times) if times else 0.0
+        left = len(times) - 1
+        if not left:
+            return 0.0
+
+        def other(index: int) -> float:
+            return times[index if index < at else index + 1]
+
+        return other(left // 2) if left % 2 else (other(left // 2 - 1) + other(left // 2)) / 2
 
     @staticmethod
     def _duration_key(action: _Action) -> str:
@@ -3221,7 +3318,7 @@ class _Detector:
                 called, ended = _epoch(item.call), _epoch(item.result)
                 if called is not None and ended is not None and not item.result.prompted:
                     key = self._duration_key(item)
-                    self._durations.setdefault(key, []).append((item, ended - called))
+                    self._durations.setdefault(key, []).append(ended - called)
         for item in items:
             try:
                 self._step(item)
@@ -3381,9 +3478,8 @@ class _Detector:
         """Remember optional files that a prompt or a tool's output named."""
         if not text:
             return
-        for match in _FILE_NAME_RE.finditer(text[:MENTION_SCAN_CHARS]):
-            word = match.group(0)
-            if PROBE_FILE_RE.search(word):
+        for word in set(_FILE_NAME_RE.findall(text[:MENTION_SCAN_CHARS])):
+            if len(word) <= MAX_FILE_NAME_CHARS and _is_probe_file(word):
                 self.state.mentioned.add(word.casefold())
 
     def _step(self, item: _Action | Event) -> None:
@@ -3915,7 +4011,7 @@ class _Detector:
             and call.tool.lower() != "glob"
             and any(
                 _text_matches(pattern, old) and not _text_matches(pattern, new)
-                for old, new in self.state.removed
+                for old, new in self.state.removed[-MAX_PENDING_SEARCHES:]
             )
         ):
             return  # the agent took this text out itself: the search confirms it is gone
@@ -3933,6 +4029,7 @@ class _Detector:
         if HYGIENE_PATTERN_RE.search(pattern):
             finding.detail["hygiene"] = "1"  # finding nothing is what such a search is for
         self.state.probes.append((finding, call, scope))
+        del self.state.probes[:-MAX_PENDING_SEARCHES]
         if wanted:
             self.state.turn_misses.append((finding, wanted))
 
@@ -4285,6 +4382,7 @@ class _Detector:
                     flags = _added_flags(finding.detail["command"], action.call.command or "")
                     if (
                         flags
+                        and redact(f"{label} {flags}") == f"{label} {flags}"
                         and unchanged
                         and self.ctx.command_key is str
                         and "works_with" not in finding.detail
@@ -4355,6 +4453,7 @@ class _Detector:
                     as_typed = " ".join([located.program, *located.args]) if located else ""
                     if (
                         self.ctx.command_key is str
+                        and redact(as_typed) == as_typed
                         and as_typed.startswith(key)
                         and len(as_typed) <= MAX_TYPED_CHARS
                         and _TYPED_RE.fullmatch(as_typed)
@@ -4669,7 +4768,7 @@ class _Detector:
         for earlier, earlier_key, _ in state.pending:
             if earlier_key == key and id(earlier) in state.setup_after:
                 state.bound.add(id(earlier))
-        for table in (state.red, state.red_then_ran):
+        for table in (state.red, state.red_then_ran) if state.ran_after else ():
             for earlier in table.get(key, ()):
                 if any(setup for _, setup in state.ran_after.get(id(earlier), ())):
                     state.bound.add(id(earlier))

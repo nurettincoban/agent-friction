@@ -113,6 +113,8 @@ class AnalyzeOptions:
     #: ``include_git=False``) return an empty, valid result. A transcript path that
     #: does not exist, or a file that is no transcript, is still an error.
     allow_no_transcripts: bool = False
+    #: Called with (what is being done, how many are done, how many there are).
+    progress: Callable[[str, int, int], None] | None = None
 
     def __post_init__(self) -> None:
         # Callers of the library pass strings: `AnalyzeOptions(repo="shop")`.
@@ -182,6 +184,7 @@ def _load(
     until: datetime | None,
     unreadable: list[tuple[Path, str]] | None = None,
     untimed: list[Stream] | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> tuple[list[ParsedFile], dict[str, tuple[list[model.Event], list[model.Event]]]]:
     """Parsed files cut to the window, and each stream's events outside it (by key).
 
@@ -190,7 +193,9 @@ def _load(
     seen: dict[str, str] = {}
     parsed: list[ParsedFile] = []
     context: dict[str, tuple[list[model.Event], list[model.Event]]] = {}
-    for path in files:
+    for done, path in enumerate(files):
+        if progress is not None:
+            progress("reading transcript", done, len(files))
         try:
             item = parse_transcript(path, seen)
         except OSError as exc:
@@ -211,6 +216,8 @@ def _load(
                 context[stream.key] = (before, after)
         item.streams = [s for s in item.streams if s.events]
         parsed.append(item)
+    if progress is not None:
+        progress("reading transcript", len(files), len(files))
     return parsed, context
 
 
@@ -1299,7 +1306,9 @@ class _Analysis:
                 raise
             missing, files = exc, []
         untimed: list[Stream] = []
-        parsed, context = _load(files, self.since, self.until, self.unreadable, untimed)
+        parsed, context = _load(
+            files, self.since, self.until, self.unreadable, untimed, options.progress
+        )
         self.untimed_sessions_excluded = len({s.session_id for s in untimed if self._in_repo(s)})
         for item in parsed:
             # Sessions that never worked in this repo are not this repo's sessions.
@@ -1346,7 +1355,9 @@ class _Analysis:
         findings: list[Finding] = []
         dropped: list[tuple[int, float, str]] = []
         exposure: dict[tuple[str, str], set[str]] = {}
-        for stream in streams:
+        for done, stream in enumerate(streams):
+            if options.progress is not None:
+                options.progress("analysing session", done, len(streams))
             detection = signals.detect_stream(stream, ctx)
             outside = context.get(stream.key)
             if outside:
@@ -1376,6 +1387,8 @@ class _Analysis:
             )
             for kind, key, unit in detection.exposed_in:
                 self._expose(exposure, kind, key, unit)
+        if options.progress is not None:
+            options.progress("analysing session", len(streams), len(streams))
 
         sources = self._sources(parsed)
         if options.include_git:

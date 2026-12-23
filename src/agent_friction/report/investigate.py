@@ -28,6 +28,7 @@ from agent_friction.report._common import (
     code_span,
     cost_shape_note,
     cost_shape_rows,
+    defused,
     dropped_note,
     fmt_minutes,
     headline_tokens,
@@ -100,7 +101,7 @@ def _session_table(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
         "|---|---|---|---|---|---|",
     ]
     for s in sessions:
-        opening = str(s.get("opening") or "").replace("|", "\\|") or "_(none)_"
+        opening = defused(str(s.get("opening") or "")).replace("|", "\\|") or "_(none)_"
         started = str(s.get("started") or "")[:16].replace("T", " ")
         turns = len(s.get("turns") or []) + int(s.get("cut") or 0)
         out.append(
@@ -130,7 +131,8 @@ def _turns(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
     for s in sessions:
         label = labels.get(str(s.get("session_id")), "?")
         started = str(s.get("started") or "")[:10]
-        out += [f"### {label} · {started} · {s.get('source') or s.get('session_id')!s}", ""]
+        source = _inline(str(s.get("source") or s.get("session_id")))
+        out += [f"### {label} · {started} · {source}", ""]
         for turn in s.get("turns") or []:
             kind = {
                 "declined": "declined a tool call, and said why",
@@ -144,8 +146,8 @@ def _turns(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
             flag = f" ({'; '.join(flags)})" if flags else ""
             out.append(f"- line {turn.get('line')}, {kind}{flag}")
             for action in turn.get("after") or []:
-                out.append(f"  - after: {action}")
-            text = str(turn.get("text") or "").strip()
+                out.append(f"  - after: {defused(str(action))}")
+            text = defused(str(turn.get("text") or "").strip())
             if text:
                 out.append(f"  > {text}")
         if s.get("cut"):
@@ -212,12 +214,16 @@ def _hotspots(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
         for rec in item.get("recommendations") or []:
             thin = " _(thin evidence)_" if rec.get("evidence") == "thin" else ""
             out.append(
-                f"- agent-friction's advice{thin}: **{rec.get('title')}**. {rec.get('detail')}"
+                f"- agent-friction's advice{thin}: **{rec.get('title')}**. "
+                f"{defused(str(rec.get('detail')))}"
             )
         evidence = [e for e in item.get("evidence") or [] if isinstance(e, dict)]
         for e in evidence[:1]:
             where = labels.get(str(e.get("session_id")), str(e.get("session_id"))[:8])
-            out += ["", f"Example ({where}, line {e.get('line')}): {e.get('summary')}"]
+            out += [
+                "",
+                f"Example ({where}, line {e.get('line')}): {defused(str(e.get('summary')))}",
+            ]
             excerpt = str(e.get("excerpt") or "").strip()
             if excerpt:
                 out += ["", _fence(excerpt[:EXAMPLE_CHARS])]
@@ -265,7 +271,7 @@ def render_investigate(result: dict[str, Any]) -> str:
         out += [f"## {COST_SHAPE_HEADING}", "", cost_shape_note(result), ""]
         for name, *cells in rows:
             facts = zip(COST_SHAPE_COLUMNS, cells, strict=True)
-            out.append(f"- {name}: " + ", ".join(f"{head} {cell}" for head, cell in facts))
+            out.append(f"- {defused(name)}: " + ", ".join(f"{head} {cell}" for head, cell in facts))
         out.append("")
     note = dropped_note(result)
     if note:

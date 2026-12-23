@@ -18,6 +18,7 @@ from pathlib import Path
 from agent_friction import attribution, model, scoring, signals
 from agent_friction.guidance import SETTINGS_FILES, Guidance, Mention, path_terms, typed_pieces
 from agent_friction.model import Finding
+from agent_friction.redact import redact
 
 #: A file with at least this many lines is called "large" in recommendations.
 LARGE_FILE_LINES = 800
@@ -894,6 +895,10 @@ class _Rules:
         for finding in found:
             reason = finding.detail.get("reason", "")
             step = _declined_step(finding.detail.get("command", ""), self.subjects)
+            # A command that holds a secret is neither quoted nor put in a rule (a rule
+            # with the secret masked would match nothing).
+            if step and redact(step) != step:
+                continue
             if step and _FORBIDS_RE.search(reason) and not _DEFERS_RE.search(reason):
                 said = self.quote(reason.strip().rstrip("."), QUOTE_CHARS)
                 return {

@@ -220,7 +220,7 @@ def _cost_shape_section(result: dict[str, Any]) -> list[str]:
         "",
         "| | " + " | ".join(COST_SHAPE_COLUMNS) + " |",
         "|---|" + "---:|" * len(COST_SHAPE_COLUMNS),
-        *("| " + " | ".join(_cell(cell) for cell in row) + " |" for row in rows),
+        *("| " + " | ".join(_escape_prose(_cell(cell)) for cell in row) + " |" for row in rows),
         "",
         cost_shape_note(result),
         "",

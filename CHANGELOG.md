@@ -39,6 +39,16 @@ All notable changes to this project are documented here. The format follows
   advised one, and does not call a command replaced when it fails under another launcher.
 - `-f investigate` shows a failure hidden by a pipe as a failure, and an interrupt that came
   after a command had finished is described as such.
+- Privacy: a declined command that contains a secret gives no AGENTS.md line and no deny rule
+  (it was quoted unmasked). More secret shapes, the tail of a cut private key and more spellings
+  of a home directory are masked; characters nobody can see (Unicode tags) are removed.
+- A search pattern from a transcript is never run as a regular expression: one could hang a scan.
+- Text quoted in `-f markdown`, `-f prompt` and `-f investigate` cannot load an image or act as
+  HTML in a viewer.
+- Damaged saved scans, very deep paths and transcripts that may not be read give an error that
+  says so. Lines that could not be read are mentioned in every format.
+- Long sessions with thousands of runs or searches no longer take quadratic time, and a scan
+  that takes a while says on a terminal how far it is.
 - No advice to put a comment into JSON, lockfiles or generated files. A re-run that takes longer
   after a timeout is not counted as time lost.
 

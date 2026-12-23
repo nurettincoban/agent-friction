@@ -14,7 +14,8 @@ import json
 import os
 import re
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, NoReturn, TextIO
@@ -41,6 +42,8 @@ from agent_friction.report._common import (
 from agent_friction.report.terminal import render_detail, render_dir_detail
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GATE = 0, 1, 2, 3
+#: A scan that takes longer than this says on a terminal how far it is.
+PROGRESS_AFTER_SECONDS = 1.0
 
 
 class UsageError(AgentFrictionError):
@@ -621,6 +624,28 @@ def _is_shallow(repo: Path) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
+def _progress(err: TextIO | None) -> Callable[[str, int, int], None] | None:
+    """A line on a terminal that says how far a long scan is; nothing in a pipe or a log."""
+    if err is None or not err.isatty():
+        return None
+    started = last = time.monotonic()
+
+    def show(stage: str, done: int, total: int) -> None:
+        nonlocal last
+        now = time.monotonic()
+        if done >= total:
+            if last > started:
+                err.write("\r\x1b[K")
+                err.flush()
+            return
+        if now - started >= PROGRESS_AFTER_SECONDS and now - last >= 0.2:
+            last = now
+            err.write(f"\r\x1b[Kagent-friction: {stage} {done} of {total}")
+            err.flush()
+
+    return show
+
+
 def _analyze(args: argparse.Namespace, repo: Path, err: TextIO | None = None) -> dict[str, Any]:
     from agent_friction.engine import AnalyzeOptions, NoTranscriptsError, analyze
     from agent_friction.gitsignals import DEFAULT_AGENT_PATTERNS
@@ -652,6 +677,7 @@ def _analyze(args: argparse.Namespace, repo: Path, err: TextIO | None = None) ->
         # Every hotspot goes into the result: JSON, HTML, compare and show need the whole
         # list; --top only trims the terminal and Markdown views.
         max_hotspots=None,
+        progress=_progress(err),
     )
     try:
         result = analyze(options)
@@ -681,6 +707,16 @@ def _analyze(args: argparse.Namespace, repo: Path, err: TextIO | None = None) ->
     if int(result.get("totals", {}).get("sessions", 0)) == 0 and not args.allow_empty:
         from agent_friction.engine import session_directories
 
+        kinds = [str(s.get("kind")) for s in result.get("sources", [])]
+        unreadable = kinds.count("unreadable")
+        if err is not None:
+            _warn_unreadable(result, err)
+        if unreadable and all(kind in ("unreadable", "git") for kind in kinds):
+            raise AgentFrictionError(
+                f"none of the {plural(unreadable, 'transcript')} found could be read, so there "
+                "is nothing to analyse. Check that this user may read them. "
+                "Pass --allow-empty to produce an empty report anyway."
+            )
         window = " in the selected time window" if (args.since or args.until) else ""
         where = ""
         try:
@@ -709,8 +745,17 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _no_constant(name: str) -> float:
+    raise ValueError(name)  # NaN and Infinity are not JSON, and no scan writes them
+
+
 def _row_problem(data: dict[str, Any]) -> str | None:
     """The first field compare and show rely on that is missing or has the wrong type."""
+    settings = data.get("settings")
+    if settings is not None and not isinstance(settings, dict):
+        return "settings is not an object"
+    if settings and not isinstance(settings.get("inputs") or {}, dict):
+        return "settings.inputs is not an object"
     for key in ("hotspots", "commands", "directories"):
         rows = data.get(key)
         if rows is None and key == "directories":
@@ -760,7 +805,7 @@ def _load_json(path: Path) -> dict[str, Any]:
     # PowerShell 5's `>` writes UTF-16; accept it rather than failing on the BOM.
     encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
     try:
-        data = json.loads(raw.decode(encoding))
+        data = json.loads(raw.decode(encoding), parse_constant=_no_constant)
     except UnicodeDecodeError:
         raise AgentFrictionError(
             f"{path}: not UTF-8 or UTF-16 text; write it with `scan -f json -o FILE`"
@@ -769,6 +814,8 @@ def _load_json(path: Path) -> dict[str, Any]:
         raise AgentFrictionError(f"{path}: not valid JSON ({exc})") from None
     except RecursionError:
         raise AgentFrictionError(f"{path}: not valid JSON (nested too deeply)") from None
+    except ValueError:  # NaN, Infinity or an integer of thousands of digits
+        raise AgentFrictionError(f"{path}: not a valid scan: a number is out of range") from None
     if not isinstance(data, dict) or "schema_version" not in data:
         raise AgentFrictionError(
             f"{path}: not an agent-friction result (make one with `scan -f json`)"
@@ -1087,7 +1134,9 @@ def _cmd_show(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
 
 def _event_span(result: dict[str, Any]) -> tuple[datetime | None, datetime | None]:
     """The first and last event a scan saw, from its ``window``."""
-    window = result.get("window") or {}
+    window = result.get("window")
+    if not isinstance(window, dict):
+        return None, None
 
     def when(*keys: str) -> datetime | None:
         for key in keys:
@@ -1308,7 +1357,22 @@ def main(
         _undo_msys_aliases(args, err)
         if hasattr(args, "repo"):
             _resolve_repo(args, err)
-        return handlers[args.command](args, out, err)
+        try:
+            return handlers[args.command](args, out, err)
+        except (TypeError, ValueError, LookupError, AttributeError, ArithmeticError) as exc:
+            saved = [
+                str(p)
+                for p in (getattr(args, name, None) for name in ("from_json", "before", "after"))
+                if p is not None
+            ]
+            if not saved:
+                raise
+            # What was rendered is a file somebody may have edited: it is checked for what
+            # matters most on loading, and anything else wrong with it shows up here.
+            raise AgentFrictionError(
+                f"{' or '.join(saved)}: not a valid scan: a field has an unexpected value "
+                f"({type(exc).__name__}: {str(exc)[:200]}). Make it again with `scan -f json`"
+            ) from exc
     except UsageError as exc:
         err.write(f"agent-friction: {exc}\n")
         return EXIT_USAGE

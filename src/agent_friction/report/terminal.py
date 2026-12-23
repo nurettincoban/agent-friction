@@ -430,14 +430,6 @@ def render_terminal(
         out.extend(st.dim(line) for line in fit(left, width))
     if any(int(h.get("agent_commits", 0)) for h in all_items(result)):
         out.append(st.dim("For git evidence, sess counts the agent commits involved."))
-    skipped = sum(int(s.get("skipped_lines", 0)) for s in result.get("sources", []))
-    if skipped:
-        out.append(
-            st.yellow(
-                f"{plural(skipped, 'transcript line')} could not be parsed and "
-                f"{'was' if skipped == 1 else 'were'} skipped (see sources in --format json)."
-            )
-        )
     return "\n".join(out) + "\n"
 
 

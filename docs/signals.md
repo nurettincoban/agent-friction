@@ -2052,7 +2052,10 @@ counted: a check that a name is free before creating it. A miss is
 dropped when, later in the same session, the agent creates or edits a file
 inside the searched scope whose name matches the glob (`src/new_feature*.py`
 then writing `src/new_feature.py`), or writes text that contains the grep
-pattern (`NewFeature` then writing `class NewFeature`). Nor is a search that
+pattern (`NewFeature` then writing `class NewFeature`). A pattern is never run
+as a regular expression, since it comes from a transcript: the text "matches"
+when it contains the pattern itself or, on one line, every fixed run of
+characters of one of its alternatives. Nor is a search that
 confirms a removal: if an earlier successful edit in the session replaced
 text that matches the pattern with text that does not (renaming
 `legacy_charge` to `charge`, then `grep legacy_charge`), finding nothing is
