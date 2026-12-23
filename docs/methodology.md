@@ -857,7 +857,8 @@ would have refused (calls, sessions, and on which files or commands), so that a 
 that would also refuse ordinary work shows it. Sessions of other agents are counted
 apart: Claude Code settings do not govern them. A `Bash(...)` rule is proposed only
 for a declined command whose stated reason forbids it for good ("never ...", "must
-not ...", "not allowed"; not "don't, I'll do it myself" or "not yet"), for the step
+not ...", "not allowed"; not "don't, I'll do it myself", "not yet", "never
+without tests" or "it never returns"), for the step
 of the command line that the hotspot's command starts (`git push --force` of
 `git add . && git push --force`), and only when that step is plain words (no
 quotes, variables or globs). Such a prefix rule stops the command as typed, not
