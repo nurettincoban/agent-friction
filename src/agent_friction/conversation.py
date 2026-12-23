@@ -155,7 +155,7 @@ def session_turns(
             }
         )
     sessions.sort(key=lambda s: (s["started"] or "", s["session_id"]))
-    rooms = _rooms([len(s["turns"]) for s in sessions], [_stopped(s) for s in sessions])
+    rooms = _rooms([len(s["turns"]) for s in sessions], [_stops(s) for s in sessions])
     for session, room in zip(sessions, rooms, strict=True):
         turns = session["turns"]
         if len(turns) > room:
@@ -174,23 +174,23 @@ def session_turns(
     return sessions
 
 
-def _stopped(session: dict[str, Any]) -> bool:
-    return any(turn["kind"] != "message" for turn in session["turns"])
+def _stops(session: dict[str, Any]) -> int:
+    """How often a human refused a call or interrupted."""
+    return sum(1 for turn in session["turns"] if turn["kind"] != "message")
 
 
-def _rooms(counts: Sequence[int], stopped: Sequence[bool]) -> list[int]:
+def _rooms(counts: Sequence[int], stops: Sequence[int]) -> list[int]:
     """How many turns each session may list for the scan to stay within ``MAX_TURNS``.
 
-    One each in turn, so that no session is silent while another is long. A round that
-    cannot be finished goes to sessions where a human stopped the agent, then to the
-    newest (the last ones).
+    First for refusals and interruptions, then for the rest; one each in turn, so that no
+    session is silent while another is long, beginning with the newest (the last ones).
     """
-    order = sorted(range(len(counts)), key=lambda i: (not stopped[i], -i))
     rooms = [0] * len(counts)
     left = min(MAX_TURNS, sum(counts))
-    while left:
-        for i in order:
-            if left and rooms[i] < counts[i]:
-                rooms[i] += 1
-                left -= 1
+    for wanted in (stops, counts):
+        while left and any(room < want for room, want in zip(rooms, wanted, strict=True)):
+            for i in reversed(range(len(counts))):
+                if left and rooms[i] < wanted[i]:
+                    rooms[i] += 1
+                    left -= 1
     return rooms

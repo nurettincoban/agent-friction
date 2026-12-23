@@ -438,10 +438,11 @@ What a session does under `/agent-friction:scan`, `:fix` or `:compare` (or the i
 `agent-friction-fix` skill) is reading about friction, not work on the repository.
 Counted, it would add a session to every "3 of 9 sessions" and pass for the later work
 that `compare` waits for. So it is taken out before anything is measured, with the tokens
-it used: from the slash command (or the message that made the agent start the skill) to
-the next human message that is more than a reply ("yes", "apply 1 and 3"). Subagents
-started in that time belong to it. A session with no
-tool call left is not a session. `totals.own_runs_excluded` counts these runs.
+it used: from the slash command, or the call by which the agent started the skill, to the
+next human message that is more than a reply ("yes", "apply 1 and 3") or that comes after
+hours of silence. A run the agent started also ends where it edits anything but
+instruction files, since the request may have asked for more. Subagents started in that
+time belong to it. A session with no tool call left is not a session. `totals.own_runs_excluded` counts these runs.
 
 ### Tools that are not files or commands
 

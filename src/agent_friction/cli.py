@@ -734,6 +734,13 @@ def _analyze(args: argparse.Namespace, repo: Path, err: TextIO | None = None) ->
                 "is nothing to analyse. Check that this user may read them. "
                 "Pass --allow-empty to produce an empty report anyway."
             )
+        own = int(result.get("totals", {}).get("own_runs_excluded", 0) or 0)
+        if own:
+            raise AgentFrictionError(
+                f"the only sessions found are {plural(own, 'run')} of agent-friction itself, which "
+                "are not counted: there is no other agent work here to analyse yet. "
+                "Pass --allow-empty to produce an empty report anyway."
+            )
         window = " in the selected time window" if (args.since or args.until) else ""
         where = ""
         try:

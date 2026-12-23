@@ -61,6 +61,8 @@ All notable changes to this project are documented here. The format follows
   its launcher also finds `python3.10` to `python3.14`.
 - A "never run X" line and deny rule come only from a reason that forbids X outright: not from
   "I never asked for this", "that never worked" or "never push without running the tests".
+- A run of the plugin that the agent starts from a longer request ("run agent-friction, then
+  implement refunds") hides neither the request nor the work after it.
 - Redaction leaves more ordinary text alone ("the token is expired", `password: string`,
   `key=customer_id`, `KEYBOARD_LAYOUT=german`) and catches `curl -uuser:pass` and quoted values
   (`--password "two words"`).

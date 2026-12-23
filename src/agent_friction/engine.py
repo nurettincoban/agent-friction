@@ -182,6 +182,7 @@ def _apply_window(
 #: A message with one more word may ask for work, and work must not go missing.
 _REPLY_RE = re.compile(
     r"(?:(?:yes|yep|yeah|no|nope|ok|okay|sure|fine|go ahead|please|thanks|thank you"
+    r"|y|evet|tamam|olur|hay\u0131r|ja|nein|lgtm|looks good|to|do|yes to all"
     r"|do (?:it|that|so)|add (?:it|that|them)|apply|skip|leave|take|all|only|just|both|none"
     r"|everything|nothing|of|them|these|those|it|the|first|second|third|last|ones?|two|three|four|five|items?"
     r"|numbers?|changes?|and|but|not|except|\d+)(?!\w)|[\s.,;:!#&()-])+",
@@ -199,37 +200,42 @@ def _leave_out_own_runs(stream: Stream, all_spans: _Spans) -> list[datetime | No
 
     Reading evidence about friction is not work on the repository: counted, it would add
     a session to every "3 of 9 sessions" and pass for the sessions `compare` waits for. A
-    run starts at its slash command (or at the message that made the agent start the
-    skill) and lasts until the human types something that is not an answer.
+    run lasts from its slash command, or from the call by which the agent started the skill,
+    until the human types something that is not an answer. The message behind such a call
+    may have asked for more ("... then implement refunds"), so that kind of run also ends
+    where the agent edits anything but instruction files.
     """
     if not any(event.starts_own_run for event in stream.events):
         return []
     kept: list[model.Event] = []
     runs: list[datetime | None] = []
     spans: list[tuple[datetime, datetime | None]] = []
-    running = False
+    running = asked_for_more = False
+    last: datetime | None = None
     answered: set[str] = set()  # calls made outside such runs
     for event in stream.events:
         if event.starts_own_run:
-            if event.kind == model.TOOL_CALL and not running:
-                asked = next(
-                    (
-                        i
-                        for i in range(len(kept) - 1, -1, -1)
-                        if kept[i].kind != model.AGENT_MESSAGE
-                    ),
-                    -1,
-                )
-                if asked >= 0 and kept[asked].kind == model.USER_MESSAGE:
-                    del kept[asked:]
-            if not running:
+            slash = event.kind == model.USER_MESSAGE
+            if slash or not running:
                 runs.append(event.ts)
+            if not running:
+                asked_for_more = not slash
                 if event.ts is not None:
                     spans.append((event.ts, None))
             running = True
+            last = event.ts or last
             continue
         reply = len(event.text) <= MAX_REPLY_CHARS and _REPLY_RE.fullmatch(event.text)
-        if running and event.kind == model.USER_MESSAGE and (event.synthetic or not reply):
+        idle = (
+            event.ts is not None
+            and last is not None
+            and (event.ts - last).total_seconds() > EPISODE_IDLE_SECONDS
+        )
+        last = event.ts or last
+        typed = event.kind == model.USER_MESSAGE and not event.synthetic  # not `/model`
+        if running and (
+            (typed and (idle or not reply)) or (asked_for_more and _edits_the_project(event))
+        ):
             running = False
             if spans and spans[-1][1] is None and event.ts is not None:
                 spans[-1] = (spans[-1][0], event.ts)
@@ -252,6 +258,15 @@ def _leave_out_own_runs(stream: Stream, all_spans: _Spans) -> list[datetime | No
         )
     ]
     return runs
+
+
+def _edits_the_project(event: model.Event) -> bool:
+    if event.op not in (model.OP_EDIT, model.OP_WRITE) or event.kind != model.TOOL_CALL:
+        return False
+    parts = (event.path or "").replace("\\", "/").split("/")
+    return parts[-1] not in ("AGENTS.md", "CLAUDE.md", ".gitignore") and not (
+        {".agent-friction", ".claude"} & set(parts)
+    )
 
 
 def _within(stream: Stream, spans: Iterable[tuple[datetime, datetime | None]]) -> bool:

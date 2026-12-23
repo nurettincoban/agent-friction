@@ -352,40 +352,54 @@ def _typed(key: str, place: str) -> str:
     return _located(key)
 
 
-#: A human's reason for declining that forbids for good ("never ..."), not one that
-#: defers ("don't, I'll do it myself", "not yet").
+#: What a ban on a command names: something the agent does. "never returns", "must not
+#: fail" and "never worked" are about the command or its result.
+_BANNED_VERBS = (
+    r"(?:run|use|push|force|commit|delete|remove|drop|touch|edit|modify|change|call|execute|do"
+    r"|deploy|publish|install|uninstall|reset|rebase|amend|merge|squash|send|start|stop|kill"
+    r"|wipe|overwrite|rm|clean|write|add|create|migrate|invoke|launch|restart|release|truncate"
+    r"|destroy|bypass|rename|move|upgrade|update|downgrade|access|connect|query|ssh|sudo|git"
+    r"|npm|checkout|stash|revert|tag|scale|apply|rewrite|again)"
+)
+#: The start of a clause, or whoever is told: "you must never", "I said never".
+_TOLD = (
+    r"(?:^|[.,;:!?()\u2013\u2014-]\s*|\b(?:you|we|should|must|please|and|agents?|claude|to|said"
+    r"|can|may|will)\s+)"
+)
+#: A human's reason for declining that forbids for good ("never push"), not one that
+#: defers ("don't, I'll do it myself", "not yet") and not a remark ("it never returns").
 _FORBIDS_RE = re.compile(
-    r"\b(?:must not|mustn'?t|not allowed|forbidden|(?:don'?t|do not) ever)\b"
-    # "never" as an order: it opens the clause, or follows who is told ("agents must never")
-    r"|(?:^|[.,;:!?()\u2013\u2014-]\s*|\b(?:we|should|must|please|and|or|so|agents?|claude|to|said"
-    r"|told you|can|may|will)\s+)never\s+(?:ever\s+)?(?!mind\b)(?P<verb>[a-z]+)",
+    rf"{_TOLD}never(?:,?\s+ever)?,?\s+{_BANNED_VERBS}\b"
+    rf"|{_TOLD}(?:must\s+not|mustn'?t|(?:don'?t|do\s+not)\s+ever)\s+{_BANNED_VERBS}\b"
+    r"|\b(?:must|should)\s+(?:not|never)\s+be\s+(?:run|used|executed|called|pushed|touched|deleted|removed"
+    r"|edited|changed|dropped|deployed)\b"
+    r"|(?:^|[.,;:!?]\s*|\b(?:this|that|it|you|we|agents?|\w+ing)(?:'re|'s|\s+is|\s+are)?\s+)"
+    r"(?:strictly\s+)?(?:not\s+allowed(?!\s+to\s+be)|forbidden)\b",
     re.I,
 )
-#: "never asked", "never worked": what did not happen, no order.
-_PAST_RE = re.compile(
-    r"\w+ed|was|were|did|had|got|said|went|saw|told|gave|meant|ran|broke|knew|thought|wrote|made"
-    r"|took|came|been|happens|works",
-    re.I,
-)
+_DEFERS_RE = re.compile(r"\b(?:yet|for now|right now|later|i'?ll|i will|let me)\b", re.I)
+#: These defer only the clause they stand in: "never use npm here, it's a pnpm repo now".
+_DEFERS_CLAUSE_RE = re.compile(r"\b(?:now|today|first)\b", re.I)
 #: "never push without running the tests" forbids only some pushes.
 _CONDITION_RE = re.compile(
     r"\b(?:without|unless|until|till|before|except|if|when|while|after|directly|straight)\b", re.I
 )
 
 
+#: A reason is a sentence or two; more than this is a pasted document.
+MAX_REASON_CHARS = 2000
+
+
 def _forbids(reason: str) -> bool:
     """Does the reason rule the command out for good, whatever the circumstances?"""
+    reason = reason[:MAX_REASON_CHARS]
     if _DEFERS_RE.search(reason) or _CONDITION_RE.search(reason):
         return False
-    return any(
-        not (verb := match.group("verb")) or not _PAST_RE.fullmatch(verb)
-        for match in _FORBIDS_RE.finditer(reason)
-    )
-
-
-_DEFERS_RE = re.compile(
-    r"\b(?:yet|for now|right now|now|today|first|later|i'?ll|i will|let me)\b", re.I
-)
+    for match in _FORBIDS_RE.finditer(reason):
+        clause = re.split(r"[.,;!?\n]", reason[match.end() :], maxsplit=1)[0]
+        if not _DEFERS_CLAUSE_RE.search(match.group(0) + clause):
+            return True
+    return False
 
 
 def _declined_step(command: str, subjects: Sequence[str]) -> str:

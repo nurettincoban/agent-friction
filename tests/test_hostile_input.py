@@ -73,6 +73,12 @@ def test_a_declined_command_without_a_secret_still_gives_its_rule(tmp_path: Path
         "never push without running the tests",
         "it was never meant to run here",
         "never mind",
+        "it hangs and never returns, use vitest run",
+        "the tests must not fail, fix them",
+        "builds, but the page must not contain secrets",
+        "it is not forbidden, but use make",
+        "file is not allowed to be empty",
+        "never push yet",
     ],
 )
 def test_a_reason_that_does_not_forbid_gives_no_rule(tmp_path: Path, reason: str) -> None:
@@ -83,7 +89,16 @@ def test_a_reason_that_does_not_forbid_gives_no_rule(tmp_path: Path, reason: str
 
 @pytest.mark.parametrize(
     "reason",
-    ["never push", "Please never push to main", "no. never push!", "agents must not push"],
+    [
+        "never push",
+        "Please never push to main",
+        "no. never push!",
+        "agents must not push",
+        "Never, ever push to main",
+        "never force push. Create a PR first",
+        "never use git here, it's a jj repo now",
+        "pushing is forbidden",
+    ],
 )
 def test_a_reason_that_forbids_gives_the_rule(tmp_path: Path, reason: str) -> None:
     result = scan(tmp_path, lambda s: s.reject("Bash", {"command": "git push"}, reason))
@@ -115,6 +130,15 @@ def test_the_value_of_a_secret_option_is_no_make_target() -> None:
         f"curl -uadmin:{SECRET} https://x.test",
         f'deploy --client-secret "two {SECRET}"',
         f"postgres://user:pa/{SECRET}@db.test/x",
+        f"SECRETKEY={SECRET}",
+        f'JWTSECRETKEY="two {SECRET}"',
+        f"password=P4ss({SECRET})x",
+        f"password: abc(def){SECRET}",
+        f"password=../{SECRET}",
+        f"PASSWORD=wrong.{SECRET}",
+        f"auth: {SECRET}",
+        "https://x.test/?key=ABCDEFGH" + SECRET.upper(),
+        f"set -gx DB_PASSWORD {SECRET}",
         "token shpat_c49955be3e312c12" + f"3e1586{SECRET}",
     ],
 )

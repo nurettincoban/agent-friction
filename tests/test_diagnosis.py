@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import io
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -340,15 +341,44 @@ def test_a_run_of_this_tool_is_no_session_and_no_human_turn(tmp_path: Path) -> N
     assert "2 runs of agent-friction itself" in render_investigate(out)
 
 
-def test_the_message_that_made_the_agent_start_the_skill_belongs_to_it(tmp_path: Path) -> None:
+def test_a_skill_the_agent_starts_hides_neither_the_message_nor_later_work(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     s = Session("s", cwd=str(repo)).user("fix the login").edit(f"{repo}/login.py")
     s.user("where do agents struggle here?")
     s.tool("Skill", {"skill": "agent-friction:scan"}, "ok").read(f"{repo}/x.md", missing=True)
+    s.edit(f"{repo}/AGENTS.md")
+    s.user("run agent-friction:fix, then implement refunds")
+    s.tool("Skill", {"skill": "agent-friction:fix"}, "ok").edit(f"{repo}/CLAUDE.md")
+    s.edit(f"{repo}/refund.py").bash("make test", "ok")
     out = _scan(tmp_path, [s])
-    assert out["totals"]["tool_calls"] == 1
-    assert out["conversation"][0]["turns"] == []
+    assert out["totals"]["tool_calls"] == 3
+    assert [t["text"] for t in out["conversation"][0]["turns"]] == [
+        "where do agents struggle here?",
+        "run agent-friction:fix, then implement refunds",
+    ]
+
+
+def test_a_run_survives_a_model_switch_and_ends_after_a_long_silence(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    s = Session("s", cwd=str(repo)).user("work").edit(f"{repo}/a.py")
+    s.user(_slash("agent-friction:scan")).user(_slash("agent-friction:fix"))
+    s.user(_slash("model")).edit(f"{repo}/b.py").tick(3 * 3600)
+    s.user("ok go ahead").edit(f"{repo}/c.py")
+    out = _scan(tmp_path, [s])
+    assert out["totals"]["own_runs_excluded"] == 2
+    assert out["totals"]["tool_calls"] == 2
+
+
+def test_only_runs_of_this_tool_are_named_as_the_reason(tmp_path: Path) -> None:
+    (tmp_path / "repo").mkdir()
+    s = Session("s", cwd=str(tmp_path / "repo")).user(_slash("agent-friction:scan")).bash("ls", "a")
+    s.save(tmp_path / "t")
+    err = io.StringIO()
+    argv = ["scan", str(tmp_path / "repo"), "--no-git", "-t", str(tmp_path / "t")]
+    assert cli.main(argv, stdout=io.StringIO(), stderr=err) == 1
+    assert "1 run of agent-friction itself" in err.getvalue()
 
 
 @pytest.mark.parametrize(
@@ -419,10 +449,16 @@ def test_every_session_is_heard_when_turns_are_cut(
 
 def test_more_sessions_than_turns_to_list_do_not_silence_all_of_them() -> None:
     counts = [1] * (conversation.MAX_TURNS + 1)
-    rooms = conversation._rooms(counts, [i == 0 for i in range(len(counts))])
+    rooms = conversation._rooms(counts, [int(i == 0) for i in range(len(counts))])
     assert sum(rooms) == conversation.MAX_TURNS
     assert rooms[0] == 1  # the human stopped the agent there
     assert rooms[1] == 0  # the oldest of the others
+
+
+def test_no_refusal_is_dropped_while_thanks_are_listed() -> None:
+    rooms = conversation._rooms([50, *[10] * 99], [50, *[0] * 99])
+    assert rooms[0] == 50
+    assert sum(rooms) == conversation.MAX_TURNS
 
 
 def test_a_command_without_output_ran_and_a_search_without_output_found_nothing(
@@ -510,6 +546,9 @@ def test_a_correct_diagnosis_passes(checked: tuple[dict[str, Any], Path]) -> Non
         ("Makefile:2", "Makefile:20", "the file has 2 lines"),
         ("`Makefile:2`", "`tools/lint.mk:2`", "there is no tools/lint.mk"),
         ("never use floats", "do not use floats", "word for word"),
+        ("**Fix:**", '"never remove any\nof the migrations"\n**Fix:**', "word for word"),
+        ("**Fix:**", "„niemals Migrationen löschen“\n**Fix:**", "word for word"),
+        ("**Fix:**", "> never remove the migrations\n\n**Fix:**", "word for word"),
         ("**Fix:**", "Failed 99 times.\n**Fix:**", "at most 3 events"),
         ("**Fix:**", "12 events in 3 sessions.\n**Fix:**", "no count in the evidence"),
         ("**Fix:**", "It cost 40 minutes lost.\n**Fix:**", "no time in the evidence"),
@@ -528,7 +567,16 @@ def test_a_slip_in_a_diagnosis_is_named(
 
 @pytest.mark.parametrize(
     "true",
-    ["Failed 3 times.", "3 events in 3 sessions.", "It calls api.example.com:443.", "Uses S3."],
+    [
+        "Failed 3 times.",
+        "3 events in 3 sessions.",
+        "Printed in 3 events / 3 sessions.",
+        "It calls api.example.com:443.",
+        "Uses S3.",
+        '"we never use\nfloats for money here" (S02)',
+        'The Makefile runs "bin/ruff check".',
+        "`git log --oneline -3 Makefile` shows it.",
+    ],
 )
 def test_true_statements_raise_no_alarm(checked: tuple[dict[str, Any], Path], true: str) -> None:
     text = GOOD.replace("**Fix:**", f"{true}\n**Fix:**")
@@ -558,17 +606,24 @@ def test_a_reference_never_leaves_the_repository(checked: tuple[dict[str, Any], 
     assert "hunter2" not in "".join(problems + cited)
 
 
+def test_a_cited_secret_is_not_printed(checked: tuple[dict[str, Any], Path]) -> None:
+    result, repo = checked
+    (repo / "settings.py").write_text('DB_PASSWORD = "Tr0ub4dor-hunter2"\n')
+    _, (cited,) = check_diagnosis("see `settings.py:1`\n", result, repo)
+    assert "hunter2" not in cited
+
+
 def test_check_on_the_command_line(
     checked: tuple[dict[str, Any], Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     result, repo = checked
     scan, note = tmp_path / "scan-1.json", tmp_path / "d.md"
     scan.write_text(json.dumps(result))
-    note.write_text(GOOD)
+    note.write_text(GOOD, encoding="utf-8")
     argv = ["check", str(note), "--from", str(scan), "--repo", str(repo)]
     assert cli.main(argv) == 0
     assert "nothing wrong found" in capsys.readouterr().out
-    note.write_text(GOOD.replace("3 of 3", "2 of 3"))
+    note.write_text(GOOD.replace("3 of 3", "2 of 3"), encoding="utf-8")
     assert cli.main(argv) == 3
     assert "1 statement to correct" in capsys.readouterr().out
     scan.write_text(json.dumps({k: v for k, v in result.items() if k != "conversation"}))

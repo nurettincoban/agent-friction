@@ -27,6 +27,7 @@ from agent_friction.report._common import (
     grouped_unattributed,
     headline_lost,
     headline_tokens,
+    in_plugin,
     is_thin,
     paste_deny,
     paste_lines,
@@ -294,8 +295,12 @@ def render_markdown(result: dict[str, Any], *, top: int = 10) -> str:
         out += [
             "## Directories where agents search in vain",
             "",
-            "Only friction in the directory itself (searches that found nothing there); "
-            "`agent-friction show <dir>` rolls up everything inside it.",
+            "Only friction in the directory itself (searches that found nothing there)"
+            + (
+                "."
+                if in_plugin()
+                else "; `agent-friction show <dir>` rolls up everything inside it."
+            ),
             "",
             *_table(directories, "Directory"),
             "",

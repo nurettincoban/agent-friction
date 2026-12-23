@@ -37,10 +37,13 @@ _ORDINARY = (
     r"|unset|read|stored|hashed|encrypted|checked|used|sent|string|str|bytes|text|number|integer"
     r"|boolean|bool|object|none|null|nil|true|false|undefined|unknown|await|this|that|just"
     r"|never|always|only|not|the|too|now|still|already|also|being|from|with|when)"
-    r"(?![\w@!#$%^&*+/=-])"
+    r"(?![\w@!#$%^&*+/=-]|\.\w)"
 )
 #: ... and values that are code or a path: a call, an index, `$(pwd)`, `./certs/dev.pem`.
-_CODE = r"(?::|\$\(|\.{1,2}/|[A-Za-z_][\w.]*(?:\([^\s(]*\)|\[[\"']))"
+_CODE = (
+    r"(?:\$\(|:[a-z_]\w*(?=[\s\[]|$)|\.{1,2}/[\w./-]*\.[a-z]+\b"
+    r"|[A-Za-z_][A-Za-z_.]*(?:\([^\s(]*\)|\[[\"'][^\s]*)(?=[\s,;)\]]|$))"
+)
 
 _RULES: tuple[_Rule, ...] = (
     (
@@ -69,7 +72,7 @@ _RULES: tuple[_Rule, ...] = (
             r"|(?:shp(?:at|ca|pa|ss)_|do[opr]_v1_|sq0\w{3}-|pypi-A|dckr_pat_|lin_api_|glsa_"
             r"|hvs\.|figd_|sbp_|whsec_)(?=[\w-]*\d)[A-Za-z0-9_-]{22,}"
             # prefixes that also start ordinary names: the exact shape
-            r"|(?:dapi|SK|key-)[0-9a-f]{32}"  # Databricks, Twilio, Mailgun
+            r"|(?:(?:dapi|SK)[0-9a-f]{32}|key-[0-9a-z]{32})\b"  # Databricks, Twilio, Mailgun
             r"|re_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}"  # Resend
             r"|pat-[a-z]{2}\d-[0-9a-f-]{30,}"  # HubSpot
             r"|AGE-SECRET-KEY-1[A-Z0-9]{20,}"
@@ -108,7 +111,7 @@ _RULES: tuple[_Rule, ...] = (
         # also password-only: ``redis://:hunter2@host``
         re.compile(
             # an unescaped "/" in the password; `host:8080/x@y` is a port and a path
-            r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^\s/:@]*:(?:[^\s/@]+|(?!\d+/)[^\s/@]+/[^\s@]*)@"
+            r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^\s/:@]{0,200}:(?:[^\s/@]{1,500}|(?!\d+/)[^\s/@]{1,500}/[^\s@]{0,500})@"
         ),
         r"\1[REDACTED:credentials]@",
     ),
@@ -151,7 +154,7 @@ _RULES: tuple[_Rule, ...] = (
         re.compile(
             rf"(?i)\b([\w-]{{0,60}}(?:{_SECRET_KEY_WORDS})(?:[_-](?:key|id|value|string|b64|base64|salt))?"
             # `auth: handle expired sessions` is prose
-            rf"[\"']?\s*:\s*[\"']?)(?<!auth: )(?!{_ORDINARY}|{_CODE})"
+            rf"[\"']?\s*:\s*[\"']?)(?!(?<=auth: )[a-z]+(?:\s|$))(?!{_ORDINARY}|{_CODE})"
             r"(?!\[REDACTED)([^\s\"',;]{4,})"
         ),
         r"\1[REDACTED]",
@@ -160,7 +163,7 @@ _RULES: tuple[_Rule, ...] = (
         "assignment",
         re.compile(
             rf"(?i)\b([\w-]{{0,60}}(?:{_SECRET_KEY_WORDS})(?:[_-](?:key|id|value|string|b64|base64|salt))?"
-            rf"[\"']?\s*[:=]\s*[\"']?)(?<!auth: )(?!{_ORDINARY}|{_CODE})"
+            rf"[\"']?\s*[:=]\s*[\"']?)(?!(?<=auth: )[a-z]+(?:\s|$))(?!{_ORDINARY}|{_CODE})"
             r"(?!\[REDACTED)([^\s\"',;&]{4,})"
         ),
         r"\1[REDACTED]",
@@ -170,7 +173,8 @@ _RULES: tuple[_Rule, ...] = (
         # with SECRET, TOKEN, PASSWORD, PASSWD or KEY as a word of it (not `KEYBOARD`)
         "env-quoted",
         re.compile(
-            r"\b((?:[A-Z0-9_]*_)?(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY)\d*(?:_[A-Z0-9_]*)?=)([\"'])"
+            r"\b((?:[A-Z0-9_]{0,60}(?:SECRET|TOKEN|PASSWORD|PASSWD)S?(?:KEY)?|(?:[A-Z0-9_]{0,60}_)?KEYS?)"
+            r"\d*(?:_[A-Z0-9_]{0,60})?=)([\"'])"
             r"(?!\[REDACTED)[^\"'\n]{4,}\2"
         ),
         r"\1\2[REDACTED]\2",
@@ -178,7 +182,8 @@ _RULES: tuple[_Rule, ...] = (
     (
         "env-assignment",
         re.compile(
-            r"\b((?:[A-Z0-9_]*_)?(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY)\d*(?:_[A-Z0-9_]*)?=)"
+            r"\b((?:[A-Z0-9_]{0,60}(?:SECRET|TOKEN|PASSWORD|PASSWD)S?(?:KEY)?|(?:[A-Z0-9_]{0,60}_)?KEYS?)"
+            r"\d*(?:_[A-Z0-9_]{0,60})?=)"
             rf"(?!{_ORDINARY}|{_CODE})(?![\"']?\[REDACTED)(?![\"'$])([^\s\"',;&]{{4,}})"
         ),
         r"\1[REDACTED]",
@@ -227,6 +232,7 @@ _RULES: tuple[_Rule, ...] = (
             r"|\bpassword for [^:\n]{1,80}:[ \t]*|\bvault\s+kv\s+put\s+\S+\s+[\w.-]+="
             r"|\bsqlplus\s+(?:-\w+\s+)*[\w.]+/|\bjdbc:oracle:\w+:[\w.]+/|\bsudo\s+-\w*S\b[^\n|;&]*<<<\s*"
             r"|--secret-string(?:\s+|=)|\s-(?:store|key|src|dest)(?:store)?pass\s+"
+            r"|\bset\s+(?:-\w+\s+)*(?-i:[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY))\s+(?!=)"
             r"|\bsetx\s+\w*(?:TOKEN|SECRET|PASSWORD|KEY)\w*\s+(?!=)"
             r"|\bConvertTo-SecureString\s+(?:-String\s+)?)"
             r"(?!\[REDACTED)(\"[^\"\n]*\"|'[^'\n]*'|[^\s-]\S*)"
@@ -253,7 +259,8 @@ _RULES: tuple[_Rule, ...] = (
             r"(?i)\b(AccountKey|SharedAccessKey|SharedAccessSignature"
             r"|access_token|id_token|refresh_token|sessionid|sid"
             # names that code uses too: `key=customer_id`, `session=Session()`
-            r"|(?:sig|signature|key|code|session)(?==[^;&\s\"'()]*\d))=(?!\[REDACTED)"
+            r"|(?<=[?&])(?:sig|signature|key|code|session)"
+            r"|(?:sig|signature|key|code|session)(?==(?:[^;&\s\"'()]{0,200}\d|[A-Za-z]{20,})))=(?!\[REDACTED)"
             r"([^;&\s\"']{6,})"
         ),
         r"\1=[REDACTED]",
