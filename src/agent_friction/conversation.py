@@ -28,8 +28,8 @@ OPENING_CHARS = 280
 ACTIONS_BEFORE = 3
 #: Characters of a command or path in an action line.
 ACTION_CHARS = 120
-#: Turns listed for the whole scan, at most (newest sessions win when cut).
-MAX_TURNS = 200
+#: Turns listed for the whole scan, at most, shared out so that every session is heard.
+MAX_TURNS = 400
 
 
 def _iso(ts: datetime | None) -> str | None:
@@ -51,7 +51,7 @@ def _action(
     if result is None:
         return line + " (no result)"
     if result.ok:
-        return line + (" → nothing found" if result.empty else _outcome(call, result))
+        return line + (_silence(call) if result.empty else _outcome(call, result))
     if result.error == model.ERR_REJECTED:
         return line + " → declined by the human"
     if result.error == model.ERR_INTERRUPTED:
@@ -59,6 +59,11 @@ def _action(
     if result.exit_code is not None:
         return line + f" → exit {result.exit_code}"
     return line + f" → failed ({result.error or 'error'})"
+
+
+def _silence(call: Event) -> str:
+    """A search without output found nothing; a command without output just ran."""
+    return " → ok (no output)" if call.op == model.OP_SHELL else " → nothing found"
 
 
 def _outcome(call: Event, result: Event) -> str:
@@ -150,14 +155,30 @@ def session_turns(
             }
         )
     sessions.sort(key=lambda s: (s["started"] or "", s["session_id"]))
-    total = 0
-    kept: list[dict[str, Any]] = []
-    for session in reversed(sessions):  # newest first when the budget runs out
-        if total + len(session["turns"]) > MAX_TURNS:
-            had = len(session["turns"])
-            room = max(0, MAX_TURNS - total)
-            session = {**session, "turns": session["turns"][had - room :] if room else []}
-            session["cut"] = had - len(session["turns"])  # turns left out
-        total += len(session["turns"])
-        kept.append(session)
-    return list(reversed(kept))
+    share = _share([len(session["turns"]) for session in sessions])
+    for session in sessions:
+        turns = session["turns"]
+        if len(turns) > share:
+            # refusals and interruptions first (each is a human stopping the agent), then
+            # what was typed unasked, then answers; the latest of each kind
+            rank = sorted(
+                range(len(turns)),
+                key=lambda i: (
+                    turns[i]["kind"] == "message",
+                    bool(turns[i].get("after_question")),
+                    -i,
+                ),
+            )
+            session["turns"] = [turns[i] for i in sorted(rank[:share])]
+            session["cut"] = len(turns) - share  # turns left out
+    return sessions
+
+
+def _share(counts: Sequence[int]) -> int:
+    """The most turns one session may list for the scan to stay within ``MAX_TURNS``."""
+    if sum(counts) <= MAX_TURNS:
+        return max(counts, default=0)
+    share = 0
+    while sum(min(n, share + 1) for n in counts) <= MAX_TURNS:
+        share += 1
+    return share

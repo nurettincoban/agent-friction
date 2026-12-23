@@ -128,14 +128,14 @@
           "text": "E ModuleNotFoundError: No module named 'shopfront'"
         },
         {
-          "events": 2,
-          "sessions": 2,
-          "text": "E KeyError: 'DATABASE_URL'"
+          "events": 5,
+          "sessions": 4,
+          "text": "ImportError while loading conftest '~/shopfront/tests/conftest.py'."
         },
         {
           "events": 2,
           "sessions": 2,
-          "text": "ERROR tests/test_checkout.py - KeyError: 'DATABASE_URL'"
+          "text": "E KeyError: 'DATABASE_URL'"
         }
       ],
       "tokens_lost": {
@@ -339,6 +339,11 @@
           "events": 1,
           "sessions": 1,
           "text": "E ModuleNotFoundError: No module named 'shopfront'"
+        },
+        {
+          "events": 1,
+          "sessions": 1,
+          "text": "ImportError while loading conftest '~/shopfront/tests/conftest.py'."
         }
       ],
       "tokens_lost": {
@@ -1450,6 +1455,7 @@
     "files_affected": 5,
     "friction_events": 33,
     "human_messages": 11,
+    "own_runs_excluded": 0,
     "probable_corrections": 0,
     "sessions": 6,
     "sessions_outside_repo": 0,

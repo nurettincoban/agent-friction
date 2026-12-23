@@ -32,6 +32,10 @@ WRAPPER_PREFIXES = (
 )
 #: Slash commands start a new human turn but are never read as corrections.
 COMMAND_PREFIXES = ("<command-name>", "<command-message>", "<command-args>")
+#: This tool's own commands and skills: the plugin's three and the installable one.
+_OWN_COMMAND = r"/?agent-friction(?::[\w-]+|-fix)"
+_OWN_COMMAND_RE = re.compile(rf"<command-name>\s*{_OWN_COMMAND}\s*</command-name>")
+_OWN_SKILL_RE = re.compile(rf"{_OWN_COMMAND}\Z")
 
 #: Blocks the harness or an IDE extension puts into user turns. They are removed before a
 #: prompt is read, quoted or attributed: none of it was typed by the human.
@@ -146,6 +150,9 @@ def _tool_call(block: dict[str, Any], line: int, base: dict[str, Any]) -> Event 
     )
     if event.op == model.OP_OTHER:
         event.agent_type = _str(inp.get("subagent_type")) or ""
+        event.starts_own_run = name == "Skill" and bool(
+            _OWN_SKILL_RE.match(_str(inp.get("skill")) or _str(inp.get("command")) or "")
+        )
     if event.op in (model.OP_READ, model.OP_EDIT, model.OP_WRITE):
         event.path = _str(inp.get("file_path")) or _str(inp.get("notebook_path"))
     if event.op == model.OP_READ:
@@ -270,7 +277,8 @@ def _user_text(text: str, line: int, base: dict[str, Any]) -> Event | None:
     if stripped.startswith(INTERRUPT_PREFIX):
         return Event(kind=model.INTERRUPT, line=line, text=stripped, **base)
     if stripped.startswith(COMMAND_PREFIXES):
-        return Event(kind=model.USER_MESSAGE, line=line, synthetic=True, **base)
+        own = _OWN_COMMAND_RE.search(stripped) is not None
+        return Event(kind=model.USER_MESSAGE, line=line, synthetic=True, starts_own_run=own, **base)
     if stripped.startswith(WRAPPER_PREFIXES) or common.HOOK_FEEDBACK_RE.match(stripped):
         return None
     return Event(kind=model.USER_MESSAGE, line=line, text=stripped, **base)

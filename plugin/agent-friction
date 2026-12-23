@@ -12,7 +12,9 @@ case "$(uname -s 2>/dev/null)" in
 esac
 run='import sys; sys.path[0] = sys.argv.pop(1); import runpy; runpy.run_module("agent_friction", run_name="__main__", alter_sys=True)'
 check='import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'
-for py in python3 python; do
+AGENT_FRICTION_PLUGIN=1 # reports then name the slash commands, not a command nobody installed
+export AGENT_FRICTION_PLUGIN
+for py in python3 python python3.14 python3.13 python3.12 python3.11 python3.10; do
   if command -v "$py" >/dev/null 2>&1 && "$py" -c "$check" >/dev/null 2>&1; then
     exec "$py" -c "$run" "$src" "$@"
   fi

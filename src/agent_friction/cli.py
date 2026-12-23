@@ -518,6 +518,22 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("-o", "--output", type=Path, help="write to FILE instead of stdout")
     _add_input_options(show)
 
+    check = sub.add_parser(
+        "check",
+        allow_abbrev=False,
+        help="check the quotes, counts and references of a written diagnosis against its scan",
+    )
+    check.add_argument("diagnosis", type=Path, help="the diagnosis, a Markdown file")
+    check.add_argument(
+        "--from",
+        dest="from_json",
+        type=Path,
+        required=True,
+        metavar="JSON",
+        help="the saved `scan -f json` result it was written from",
+    )
+    check.add_argument("--repo", type=Path, help=_REPO_HELP)
+
     cmp_ = sub.add_parser(
         "compare", allow_abbrev=False, help="compare two saved scans: did friction go down?"
     )
@@ -1173,6 +1189,37 @@ def _check_windows(before: dict[str, Any], after: dict[str, Any]) -> None:
         )
 
 
+def _cmd_check(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
+    from agent_friction.diagnosis import check_diagnosis
+    from agent_friction.redact import strip_controls
+
+    result = _load_json(args.from_json)
+    if "conversation" not in result:
+        raise AgentFrictionError(
+            f"{args.from_json} has no transcript text to check quotes against (it was made with "
+            "--no-excerpts or by an older version)"
+        )
+    try:
+        text = args.diagnosis.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError as exc:
+        raise AgentFrictionError(f"{args.diagnosis}: cannot read ({exc.strerror})") from None
+    problems, cited = check_diagnosis(text, result, args.repo, args.from_json)
+    out = []
+    if problems:
+        out += [f"{plural(len(problems), 'statement')} to correct in {args.diagnosis}:"]
+        out += [f"- {problem}" for problem in problems]
+    else:
+        out += [
+            f"{args.diagnosis}: every quote, count and reference that can be looked up is right. "
+            "The causes are not checked."
+        ]
+    if cited:
+        out += ["", "The lines it cites (are they the ones meant?):"]
+        out += [f"- {source}" for source in cited]
+    _write(strip_controls("\n".join(out) + "\n"), None, stdout)
+    return EXIT_ERROR if problems else EXIT_OK
+
+
 def _cmd_compare(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
     before, after = _load_json(args.before), _load_json(args.after)
     if not 0 < args.threshold < 10:
@@ -1350,6 +1397,7 @@ def main(
         "demo": _cmd_demo,
         "install-skill": _cmd_install_skill,
         "show": _cmd_show,
+        "check": _cmd_check,
         "compare": _cmd_compare,
         "sources": _cmd_sources,
     }

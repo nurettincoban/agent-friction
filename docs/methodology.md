@@ -432,6 +432,16 @@ available. On a
 machine where most permission denials are for commands run elsewhere, this
 is where they went.
 
+### Runs of agent-friction itself
+
+What a session does under `/agent-friction:scan`, `:fix` or `:compare` (or the installed
+`agent-friction-fix` skill) is reading about friction, not work on the repository.
+Counted, it would add a session to every "3 of 9 sessions" and pass for the later work
+that `compare` waits for. So it is taken out before anything is measured, with the tokens
+it used: from the slash command (or the message that made the agent start the skill) to
+the next human message that is not a reply ("yes", "apply 1 and 3"). A session with no
+tool call left is not a session. `totals.own_runs_excluded` counts these runs.
+
 ### Tools that are not files or commands
 
 A failing MCP tool, web fetch or sub-agent call belongs to no file, command

@@ -62,9 +62,9 @@ Then, inside any repository:
 
 | Command | What it does |
 | --- | --- |
-| `/agent-friction:scan` | Maps the friction, then diagnoses it: reads every session and the error output, finds each cause in the repository and writes `.agent-friction/diagnosis.md` with the exact fix. Changes nothing else. |
+| `/agent-friction:scan` | Maps the friction, then diagnoses it: reads what went wrong and what the humans said in every session, finds each cause in the repository and writes `.agent-friction/diagnosis.md` with the exact fix, its quotes and counts checked against the scan. Changes nothing else. |
 | `/agent-friction:fix` | Checks each finding against the repository, proposes the smallest change for each (a line in `AGENTS.md`, a hook, a deny rule) and applies only what you approve. |
-| `/agent-friction:compare` | A week or two later: measures the sessions since that scan against it, so you see what went down. |
+| `/agent-friction:compare` | A week or two later: measures the sessions since the last fixes against the scan before them, so you see what went down. |
 
 The plugin carries its own copy of agent-friction and needs only Python 3.10+. With any other
 agent, `agent-friction scan -f prompt` prints the same fixes as a task to paste into a

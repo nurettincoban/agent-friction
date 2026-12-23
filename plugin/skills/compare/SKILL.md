@@ -1,7 +1,7 @@
 ---
 name: compare
 description: Check whether agent friction in this repository went down since an earlier agent-friction scan, file by file and command by command. Use when the user asks whether the fixes helped, or to compare against the last scan.
-argument-hint: "[before.json after.json]"
+argument-hint: "[before.json [after.json]]"
 ---
 
 # Did the friction go down?
@@ -21,8 +21,11 @@ sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" compare BEFORE.json AFTER.json 
 
 ## 2. Find the earlier scan
 
-Otherwise use the newest `.agent-friction/scan-*.json` (the names sort by time). If there is
-none, tell the user to run `/agent-friction:scan` or `/agent-friction:fix` first, and that a
+If the user named one saved scan, that is the earlier one: in step 3, put its path in place of
+the two commands that set `before`. Otherwise step 3 takes the scan that
+`.agent-friction/baseline` names (`/agent-friction:fix` writes it when it applies changes), or
+else the newest `.agent-friction/scan-*.json` (the names sort by time). If there is no scan at
+all, tell the user to run `/agent-friction:scan` or `/agent-friction:fix` first, and that a
 comparison makes sense once agents have worked here for a while after it (a week or two).
 Stop.
 
@@ -37,17 +40,19 @@ transcript options it used, so no event is counted on both sides. From the repos
 as one command:
 
 ```sh
-before=$(ls .agent-friction/scan-*.json 2>/dev/null | sort | tail -n 1) && [ -n "$before" ] && after=.agent-friction/after-$(date -u +%Y-%m-%d-%H%M%S).json && sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" scan --since "$before" -f json -o "$after" && sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" compare "$before" "$after" --color never
+before=$(cat .agent-friction/baseline 2>/dev/null); [ -f "$before" ] || before=$(ls .agent-friction/scan-*.json 2>/dev/null | sort | tail -n 1); [ -n "$before" ] && after=.agent-friction/after-$(date -u +%Y-%m-%d-%H%M%S).json && sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" scan --since "$before" -f json -o "$after" && sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" compare "$before" "$after" --color never
 ```
 
 If the scan fails because no session came after the earlier one, tell the user there is
-nothing to compare yet, and stop.
+nothing to compare yet. If older `scan-*.json` files exist, name them: `/agent-friction:compare
+FILE` measures from that one. Then stop.
 
 ## 4. Tell the user
 
 Read the session count on the "after" side first. Fewer than 3 sessions is too early to
-tell (the session that made the earlier scan may be the only one): say so, give the date to
-try again, and do not report the verdicts. Otherwise, in a few lines, lead with the outcome:
+tell (runs of `/agent-friction:*` themselves are not counted): say so, give the date to
+try again, and do not report the verdicts. Otherwise, in a few lines, say which
+scan you measured from (its date) and lead with the outcome:
 
 - what got better: `improved`, `resolved`, `replaced` (agents switched to the recommended
   command), `enforced` (a new rule now refuses the call and agents go another way);

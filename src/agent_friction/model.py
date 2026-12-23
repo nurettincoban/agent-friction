@@ -131,6 +131,8 @@ class Event:
     #: time until the result includes the human's), ``False`` (permission settings let it
     #: through at once) or ``None`` when the transcript does not say.
     prompted: bool | None = None
+    #: The human or the agent started agent-friction itself here (its slash command or skill).
+    starts_own_run: bool = False
 
 
 @dataclass

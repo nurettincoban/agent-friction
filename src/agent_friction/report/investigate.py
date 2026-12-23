@@ -35,11 +35,14 @@ from agent_friction.report._common import (
     plural,
     tokens_phrase,
 )
+from agent_friction.signatures import error_lines, fold
 
 #: Hotspots listed, at most (strongest first).
 MAX_HOTSPOTS = 40
 #: Characters of the example excerpt shown per hotspot.
 EXAMPLE_CHARS = 700
+#: Examples per hotspot, at most: more than one only for different reasons.
+MAX_EXAMPLES = 3
 
 _HEAD = """\
 Everything below comes from the transcripts: counts, error lines and quotes. Nothing is
@@ -65,7 +68,7 @@ def _inline(text: str) -> str:
     return code_span(text)
 
 
-def _labels(result: dict[str, Any]) -> dict[str, str]:
+def session_labels(result: dict[str, Any]) -> dict[str, str]:
     """Session id -> S01…, by start time. Sessions known only from evidence (no human
     words, as in a subagent's or a git-only event) come after, by id."""
     ordered = list(
@@ -122,10 +125,20 @@ def _turns(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
     if not sessions:
         out += ["Nothing: in every session the human typed only the opening request.", ""]
         return out
+    cut = sum(int(s.get("cut") or 0) for s in sessions)
+    if cut:
+        total = cut + sum(len(s.get("turns") or []) for s in sessions)
+        out += [
+            f"**{cut} of {plural(total, 'human turn')} are left out to keep this file short** "
+            "(each session below says how many; refusals and interruptions were kept first). "
+            "A scan of a shorter period (`--since`, `--until`) lists them all.",
+            "",
+        ]
     out += [
-        "Every later message, refusal reason and interruption, whether or not agent-friction "
-        "counted it as a correction. Judge each one: a standing rule of this repository, a "
-        "one-off change of mind, an answer to the agent's question, or praise.",
+        ("The rest of what" if cut else "Everything")
+        + " the humans typed later, with refusal reasons and interruptions, whether or not "
+        "agent-friction counted it as a correction. Judge each one: a standing rule of "
+        "this repository, a one-off change of mind, an answer to the agent's question, or praise.",
         "",
     ]
     for s in sessions:
@@ -151,10 +164,33 @@ def _turns(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
             if text:
                 out.append(f"  > {text}")
         if s.get("cut"):
-            left = plural(int(s["cut"]), "earlier turn")
-            out.append(f"- _({left} in this session left out to keep this file short)_")
+            left = plural(int(s["cut"]), "turn")
+            out.append(f"- _({left} of this session left out)_")
         out.append("")
     return out
+
+
+def _examples(
+    item: dict[str, Any], evidence: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any], int]]:
+    """The first event, and up to two more that failed for a reason of their own: one that
+    neither the first nor the recurring error lines show. ``(event, characters shown)``."""
+    seen = {
+        fold(str(line))
+        for sig in item.get("signatures") or []
+        for line in (sig.get("text"), *(sig.get("variants") or []))
+    }
+    chosen: list[tuple[dict[str, Any], int]] = []
+    for event in evidence:
+        reasons = {fold(line) for line in error_lines(str(event.get("excerpt") or ""))}
+        if not chosen:
+            chosen.append((event, EXAMPLE_CHARS))
+        elif reasons and not reasons & seen and len(chosen) < MAX_EXAMPLES:
+            chosen.append((event, EXAMPLE_CHARS // 2))
+        else:
+            continue
+        seen |= reasons
+    return chosen
 
 
 def _hotspots(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
@@ -218,7 +254,7 @@ def _hotspots(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
                 f"{defused(str(rec.get('detail')))}"
             )
         evidence = [e for e in item.get("evidence") or [] if isinstance(e, dict)]
-        for e in evidence[:1]:
+        for e, limit in _examples(item, evidence):
             where = labels.get(str(e.get("session_id")), str(e.get("session_id"))[:8])
             out += [
                 "",
@@ -226,7 +262,7 @@ def _hotspots(result: dict[str, Any], labels: dict[str, str]) -> list[str]:
             ]
             excerpt = str(e.get("excerpt") or "").strip()
             if excerpt:
-                out += ["", _fence(excerpt[:EXAMPLE_CHARS])]
+                out += ["", _fence(excerpt[:limit])]
         out.append("")
     if len(items) > MAX_HOTSPOTS:
         out += [f"_{len(items) - MAX_HOTSPOTS} weaker targets left out._", ""]
@@ -237,7 +273,7 @@ def render_investigate(result: dict[str, Any]) -> str:
     repo = result.get("repo", {}) or {}
     totals = result.get("totals", {}) or {}
     window = result.get("window", {}) or {}
-    labels = _labels(result)
+    labels = session_labels(result)
     first, last = window.get("first_event"), window.get("last_event")
     span = f", {str(first)[:10]} to {str(last)[:10]}" if first and last else ""
     out = [

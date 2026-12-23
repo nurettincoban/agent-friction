@@ -35,13 +35,14 @@ _ERROR_RE = re.compile(
     r"|timed out|timeout|killed|segmentation|abort(?:ed)?|unreachable|forbidden|invalid"
     r"|not recognized|not installed|command not found|no module named|unknown|mismatch"
     r"|expected|assert(?:ion)?|found \d+ matches|not set|requires?|exit(?:ed)? (?:code|status))\b"
-    r"|✗|✘|×|E\d{3,4}\b|^E\s",
+    r"|\b\w+(?:Error|Exception)\b|✗|✘|×|E\d{3,4}\b|^E\s",
     re.I,
 )
 #: Lines that are an error line in form only: the echo of the command, the exit code the
 #: harness adds, a bare FAIL/ok marker, summary lines of a test runner.
 _NOISE_RE = re.compile(
-    r"^\s*(?:\$ |String: |Exit code \d+\s*$|FAIL\s*$|ok\s|---\s*$|=+\s*$|-+\s*$|\.+\s*$"
+    r"^\s*(?:\$ |String: |Traceback \(most recent call last\):\s*$"
+    r"|Exit code \d+\s*$|FAIL\s*$|ok\s|---\s*$|=+\s*$|-+\s*$|\.+\s*$"
     r"|FAIL\s+\S+\s+[\d.]+s\s*$|\d+ (?:failed|passed)|Tests?:\s|Test Files\s"
     r"|Ran \d+ tests?|FAILED \("
     r"|make: \*\*\* \[.*\] Error \d+\s*$|error: Recipe"
@@ -90,7 +91,7 @@ class Signature:
     variants: tuple[str, ...] = ()
 
 
-def _fold(line: str) -> str:
+def fold(line: str) -> str:
     """The comparable form of a line: what varies between runs replaced by a mark."""
     kept: list[str] = []
 
@@ -120,7 +121,7 @@ def error_lines(output: str) -> list[str]:
         line = raw.strip()
         if len(line) < 8 or _NOISE_RE.match(line) or not _ERROR_RE.search(line):
             continue
-        folded = _fold(line)
+        folded = fold(line)
         if folded in seen:
             continue
         seen.add(folded)
@@ -146,7 +147,7 @@ def signatures(findings: Sequence[Finding], limit: int = MAX_SIGNATURES) -> list
         if lines:
             with_output.add((finding.source, finding.line))
         for line in lines:
-            key = _fold(line)
+            key = fold(line)
             first.setdefault(key, line)
             if line != first[key] and line not in spellings.setdefault(key, []):
                 spellings[key].append(line)

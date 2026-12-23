@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from typing import Any
 
@@ -369,6 +370,12 @@ def thin_count(result: dict[str, Any]) -> int:
     )
 
 
+def in_plugin() -> bool:
+    """Run by the Claude Code plugin's launcher: there is no `agent-friction` on PATH, so a
+    report must not tell anyone to type it."""
+    return os.environ.get("AGENT_FRICTION_PLUGIN") == "1"
+
+
 def thin_note(result: dict[str, Any], shown: list[tuple[dict[str, Any], dict[str, Any]]]) -> str:
     """The line under "What to fix first" about advice left out for thin evidence."""
     if any(is_thin(rec) for _, rec in shown):
@@ -383,7 +390,8 @@ def thin_note(result: dict[str, Any], shown: list[tuple[dict[str, Any], dict[str
     return (
         f"{plural(n, 'more suggestion')} {verb} on fewer than {THIN_EVIDENCE_EVENTS} events "
         f"each and {be} left out here. Each item's own details list them, marked "
-        '"thin evidence" (in the terminal: `agent-friction show <path>`).'
+        '"thin evidence"'
+        + ("." if in_plugin() else " (in the terminal: `agent-friction show <path>`).")
     )
 
 
@@ -533,6 +541,12 @@ def dropped_note(result: dict[str, Any]) -> str | None:
         parts.append(
             f"{'Also not' if parts else 'Not'} counted: {plural(untimed, 'session')} with no "
             "timestamps, which cannot be placed in this time window."
+        )
+    own = int(totals.get("own_runs_excluded", 0) or 0)
+    if own > 0:
+        parts.append(
+            f"{'Also not' if parts else 'Not'} counted: {plural(own, 'run')} of agent-friction "
+            "itself in these sessions."
         )
     sources = [s for s in result.get("sources") or [] if isinstance(s, dict)]
     skipped = sum(int(s.get("skipped_lines", 0) or 0) for s in sources)

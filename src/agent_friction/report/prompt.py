@@ -17,6 +17,7 @@ from agent_friction.report._common import (
     all_items,
     defused,
     fmt_minutes,
+    in_plugin,
     is_agent_tool,
     is_thin,
     paste_deny,
@@ -65,6 +66,14 @@ once agents have worked here for a while (a week or two):
     agent-friction scan -f json -o before.json    # now
     agent-friction scan -f json -o after.json     # later
     agent-friction compare before.json after.json
+"""
+
+
+_CLOSING_PLUGIN = """\
+## Afterwards
+
+To see whether the changes helped, run `/agent-friction:compare` once agents have worked
+here for a while (a week or two).
 """
 
 
@@ -233,5 +242,5 @@ def render_prompt(result: dict[str, Any]) -> str:
             *([f"- and {len(thin_titles) - 10} more"] if len(thin_titles) > 10 else []),
             "",
         ]
-    out.append(_CLOSING)
+    out.append(_CLOSING_PLUGIN if in_plugin() else _CLOSING)
     return "\n".join(out).rstrip() + "\n"

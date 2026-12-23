@@ -23,7 +23,8 @@ user whether to add it to `.gitignore` before you scan.
 ## 2. Scan
 
 From the repository root, as one command (the variable does not survive between shell calls;
-`$ARGUMENTS` are the user's extra scan options, if any):
+`$ARGUMENTS` is what the user typed after the command, if anything; turn a request in plain
+language such as "only the last two weeks" into scan options first, `--since 2w`):
 
 ```sh
 mkdir -p .agent-friction && scan=.agent-friction/scan-$(date -u +%Y-%m-%d-%H%M%S).json && sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" scan $ARGUMENTS -f json -o "$scan" && sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" scan --from "$scan" --color never && sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" scan --from "$scan" -o .agent-friction/map.html && sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" scan --from "$scan" -f investigate -o .agent-friction/evidence.md && echo "saved $scan"
@@ -38,7 +39,15 @@ example.
 
 Print the diagnosis instructions with `cat "${CLAUDE_PLUGIN_ROOT}/plugin/diagnose.md"` and follow them: it turns
 `.agent-friction/evidence.md` into `.agent-friction/diagnosis.md`, with the cause of each
-problem checked against this repository and an exact fix. Do this unless the user passed
+problem checked against this repository and an exact fix. `SCAN.json` in them is the file the
+scan step said it saved. Its last step, checking the finished file, is
+this command:
+
+```sh
+sh "${CLAUDE_PLUGIN_ROOT}/plugin/agent-friction" check .agent-friction/diagnosis.md --from SCAN.json
+```
+
+Do all this unless the user passed
 `--no-excerpts` (then there is no transcript text to diagnose from: say so and skip to 4).
 
 ## 4. Tell the user

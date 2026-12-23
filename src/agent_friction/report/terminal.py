@@ -29,6 +29,7 @@ from agent_friction.report._common import (
     grouped_unattributed,
     headline_lost,
     headline_tokens,
+    in_plugin,
     is_thin,
     paste_deny,
     paste_lines,
@@ -397,7 +398,9 @@ def render_terminal(
     out.extend(_cost_shape(result, st, width))
 
     legend = (
-        "● high ◐ medium ○ low confidence · "
+        "● high ◐ medium ○ low confidence"
+        if in_plugin()
+        else "● high ◐ medium ○ low confidence · "
         "drill in: agent-friction show <path> · full map: --format html -o map.html"
     )
     out.extend(st.dim(line) for line in fit(legend, width))

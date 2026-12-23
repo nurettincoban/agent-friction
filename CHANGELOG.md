@@ -49,11 +49,23 @@ All notable changes to this project are documented here. The format follows
   says so. Lines that could not be read are mentioned in every format.
 - Long sessions with thousands of runs or searches no longer take quadratic time, and a scan
   that takes a while says on a terminal how far it is.
+- The plugin's own runs are no longer counted as sessions, corrections or friction, in `scan`
+  and in the 3 sessions `compare` waits for (JSON `totals.own_runs_excluded`).
+- `-f investigate` lists up to 400 human turns shared out over all sessions, and says first how
+  many it left out; it dropped all turns of the older sessions. A silent `git push` is "ok (no
+  output)", not "nothing found". Different exceptions are no longer one "Traceback" line.
+- `/agent-friction:compare` and `fix` measure from the scan the last fixes were made from, not
+  from whichever scan is newest; `compare` takes one scan to measure from. `fix` uses a diagnosis
+  only with the scan it was written from, and says when a file it would change is already dirty.
+- Reports printed by the plugin name its slash commands, not a command that is not installed;
+  its launcher also finds `python3.10` to `python3.14`.
 - No advice to put a comment into JSON, lockfiles or generated files. A re-run that takes longer
   after a timeout is not counted as time lost.
 
 ### Added
 
+- `agent-friction check DIAGNOSIS --from scan.json` looks up the quotes, session counts, token
+  figures and `file:line` references of a written diagnosis; the plugin runs it before it reports.
 - Windows: a line refused because Windows PowerShell has no `&&`, and a build that cannot replace
   a file its own running application holds, get their own advice.
 - Reports say that the number of human corrections is a minimum (plain English wordings only),
