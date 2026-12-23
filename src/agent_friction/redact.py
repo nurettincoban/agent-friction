@@ -30,6 +30,18 @@ _SECRET_KEY_WORDS = (
     r"|private[_-]?key|credentials?|auth"
 )
 
+#: Words after "password is" or "token:" that say something about a secret, a type or a
+#: setting, and are none themselves.
+_ORDINARY = (
+    r"(?:expired|wrong|missing|invalid|incorrect|correct|valid|required|optional|needed|empty"
+    r"|unset|read|stored|hashed|encrypted|checked|used|sent|string|str|bytes|text|number|integer"
+    r"|boolean|bool|object|none|null|nil|true|false|undefined|unknown|await|this|that|just"
+    r"|never|always|only|not|the|too|now|still|already|also|being|from|with|when)"
+    r"(?![\w@!#$%^&*+/=-])"
+)
+#: ... and values that are code or a path: a call, an index, `$(pwd)`, `./certs/dev.pem`.
+_CODE = r"(?::|\$\(|\.{1,2}/|[A-Za-z_][\w.]*(?:\([^\s(]*\)|\[[\"']))"
+
 _RULES: tuple[_Rule, ...] = (
     (
         "private-key",
@@ -54,8 +66,12 @@ _RULES: tuple[_Rule, ...] = (
             r"|AIza[0-9A-Za-z_-]{30,}"  # Google
             r"|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"  # Stripe
             r"|npm_[A-Za-z0-9]{30,}"
-            r"|(?:shp(?:at|ca|pa|ss)_|do[opr]_v1_|dapi|SK|key-|sq0\w{3}-|pypi-|dckr_pat_|lin_api_"
-            r"|glsa_|hvs\.|figd_|sbp_|re_|whsec_|rk_|pat-)(?=[\w-]*\d)[A-Za-z0-9_-]{22,}"
+            r"|(?:shp(?:at|ca|pa|ss)_|do[opr]_v1_|sq0\w{3}-|pypi-A|dckr_pat_|lin_api_|glsa_"
+            r"|hvs\.|figd_|sbp_|whsec_)(?=[\w-]*\d)[A-Za-z0-9_-]{22,}"
+            # prefixes that also start ordinary names: the exact shape
+            r"|(?:dapi|SK|key-)[0-9a-f]{32}"  # Databricks, Twilio, Mailgun
+            r"|re_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}"  # Resend
+            r"|pat-[a-z]{2}\d-[0-9a-f-]{30,}"  # HubSpot
             r"|AGE-SECRET-KEY-1[A-Z0-9]{20,}"
             r"|GOCSPX-[A-Za-z0-9_-]{16,}"
             r"|\d{8,10}:AA[A-Za-z0-9_-]{30,}"  # Telegram
@@ -80,23 +96,33 @@ _RULES: tuple[_Rule, ...] = (
     ),
     (
         "bearer",
-        re.compile(r"(?i)\b(bearer|basic)\s+(?!\[REDACTED)[A-Za-z0-9._~+/=-]{8,}"),
+        # "basic authentication", "bearer tokens" are prose: a credential is no plain word
+        re.compile(
+            r"\b((?i:bearer|basic))\s+(?!\[REDACTED)(?![A-Za-z]?[a-z-]+[.,;:]?(?:\s|$))"
+            r"[A-Za-z0-9._~+/=-]{8,}"
+        ),
         r"\1 [REDACTED:token]",
     ),
     (
         "url-credentials",
         # also password-only: ``redis://:hunter2@host``
-        re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^\s/:@]*:[^\s/@]+@"),
+        re.compile(
+            # an unescaped "/" in the password; `host:8080/x@y` is a port and a path
+            r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^\s/:@]*:(?:[^\s/@]+|(?!\d+/)[^\s/@]+/[^\s@]*)@"
+        ),
         r"\1[REDACTED:credentials]@",
     ),
     (
         "user-flag",
-        re.compile(r"(?<![\w-])(-u|--user)(\s+|=)[\"']?[^\s:\"']+:[^\s\"']+"),
+        re.compile(r"(?<![\w-])(-u|--user)(\s*|=)[\"']?[^\s:\"'=-][^\s:\"']*:[^\s\"']+"),
         r"\1\2[REDACTED:credentials]",
     ),
     (
         "cli-secret",
-        re.compile(rf"(?i)(--?(?:{_SECRET_KEY_WORDS})(?:=|\s+))(?!\[REDACTED)([^\s\"']+)"),
+        re.compile(
+            rf"(?i)(--?(?:[a-z]{{1,20}}-)?(?:{_SECRET_KEY_WORDS})(?:=|\s+))(?!{_ORDINARY}|basic\b)"
+            r"(?!\[REDACTED)(\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)"
+        ),
         r"\1[REDACTED]",
     ),
     (
@@ -124,7 +150,8 @@ _RULES: tuple[_Rule, ...] = (
         "colon-assignment",
         re.compile(
             rf"(?i)\b([\w-]{{0,60}}(?:{_SECRET_KEY_WORDS})(?:[_-](?:key|id|value|string|b64|base64|salt))?"
-            r"[\"']?\s*:\s*[\"']?)"
+            # `auth: handle expired sessions` is prose
+            rf"[\"']?\s*:\s*[\"']?)(?<!auth: )(?!{_ORDINARY}|{_CODE})"
             r"(?!\[REDACTED)([^\s\"',;]{4,})"
         ),
         r"\1[REDACTED]",
@@ -133,17 +160,17 @@ _RULES: tuple[_Rule, ...] = (
         "assignment",
         re.compile(
             rf"(?i)\b([\w-]{{0,60}}(?:{_SECRET_KEY_WORDS})(?:[_-](?:key|id|value|string|b64|base64|salt))?"
-            r"[\"']?\s*[:=]\s*[\"']?)"
+            rf"[\"']?\s*[:=]\s*[\"']?)(?<!auth: )(?!{_ORDINARY}|{_CODE})"
             r"(?!\[REDACTED)([^\s\"',;&]{4,})"
         ),
         r"\1[REDACTED]",
     ),
     (
         # `SECRET_KEY_BASE="two words"`, `SIGNING_KEY=hunter2`: an environment-style name
-        # with SECRET, TOKEN, PASSWORD, PASSWD or KEY anywhere in it
+        # with SECRET, TOKEN, PASSWORD, PASSWD or KEY as a word of it (not `KEYBOARD`)
         "env-quoted",
         re.compile(
-            r"\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY)[A-Z0-9_]*=)([\"'])"
+            r"\b((?:[A-Z0-9_]*_)?(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY)\d*(?:_[A-Z0-9_]*)?=)([\"'])"
             r"(?!\[REDACTED)[^\"'\n]{4,}\2"
         ),
         r"\1\2[REDACTED]\2",
@@ -151,8 +178,8 @@ _RULES: tuple[_Rule, ...] = (
     (
         "env-assignment",
         re.compile(
-            r"\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY)[A-Z0-9_]*=)"
-            r"(?![\"']?\[REDACTED)(?![\"'$])([^\s\"',;&]{4,})"
+            r"\b((?:[A-Z0-9_]*_)?(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY)\d*(?:_[A-Z0-9_]*)?=)"
+            rf"(?!{_ORDINARY}|{_CODE})(?![\"']?\[REDACTED)(?![\"'$])([^\s\"',;&]{{4,}})"
         ),
         r"\1[REDACTED]",
     ),
@@ -200,7 +227,7 @@ _RULES: tuple[_Rule, ...] = (
             r"|\bpassword for [^:\n]{1,80}:[ \t]*|\bvault\s+kv\s+put\s+\S+\s+[\w.-]+="
             r"|\bsqlplus\s+(?:-\w+\s+)*[\w.]+/|\bjdbc:oracle:\w+:[\w.]+/|\bsudo\s+-\w*S\b[^\n|;&]*<<<\s*"
             r"|--secret-string(?:\s+|=)|\s-(?:store|key|src|dest)(?:store)?pass\s+"
-            r"|\bsetx?\s+\w*(?:TOKEN|SECRET|PASSWORD|KEY)\w*\s+(?!=)"
+            r"|\bsetx\s+\w*(?:TOKEN|SECRET|PASSWORD|KEY)\w*\s+(?!=)"
             r"|\bConvertTo-SecureString\s+(?:-String\s+)?)"
             r"(?!\[REDACTED)(\"[^\"\n]*\"|'[^'\n]*'|[^\s-]\S*)"
         ),
@@ -223,8 +250,10 @@ _RULES: tuple[_Rule, ...] = (
     (
         "connection-string",
         re.compile(
-            r"(?i)\b(AccountKey|SharedAccessKey|SharedAccessSignature|sig|signature|key|code"
-            r"|access_token|id_token|refresh_token|session|sessionid|sid)=(?!\[REDACTED)"
+            r"(?i)\b(AccountKey|SharedAccessKey|SharedAccessSignature"
+            r"|access_token|id_token|refresh_token|sessionid|sid"
+            # names that code uses too: `key=customer_id`, `session=Session()`
+            r"|(?:sig|signature|key|code|session)(?==[^;&\s\"'()]*\d))=(?!\[REDACTED)"
             r"([^;&\s\"']{6,})"
         ),
         r"\1=[REDACTED]",
@@ -289,7 +318,7 @@ _RULES: tuple[_Rule, ...] = (
         re.compile(
             r"(?i)\b((?:password|passwd|passphrase|pwd|pw|secret|token|api[ _-]?key"
             r"|access[ _-]?key)"
-            r"\s+(?:is|was)\s+[\"'`]?)(?!\[REDACTED)([^\s\"'`,;]{4,})"
+            rf"\s+(?:is|was)\s+[\"'`]?)(?!{_ORDINARY}|{_CODE})(?!\[REDACTED)([^\s\"'`,;]{{4,}})"
         ),
         r"\1[REDACTED]",
     ),
@@ -449,9 +478,9 @@ _HOME_RES = (
         r"(?i)\b[A-Za-z]:(?:\\+|/)Users(?:\\+|/)"
         r"(?:[^\\/\s:\"'`<>|]+(?: [^\\/\s:\"'`<>|]+){1,2}(?=[\\/])|[^\\/\s:\"'`<>|]+)"
     ),
-    re.compile(r"(?i)(?<![\w.~-])(?:/mnt|/cygdrive)?/[a-z]/Users/[^/\s:\"'`<>|]+"),
+    re.compile(r"(?<![\w.~-])(?:/mnt|/cygdrive)?/[A-Za-z]/Users/[^/\s:\"'`<>|]+"),
     # the directory Claude Code names after a working directory
-    re.compile(r"(?<=[\\/])(?:[A-Za-z]-)?-(?:home|Users)-[A-Za-z0-9_.]+(?=-|\b)"),
+    re.compile(r"(?<=[\\/])(?:[A-Za-z]-)?-(?:home|Users)-[A-Za-z0-9_.]+(?=-)"),
     re.compile(r"(?i)\\\\+[\w.-]+\\+Users\\+[^\\/\s:\"'`<>|]+"),
     re.compile(r"(?<![\w.~-])(?:/var)?/(?:home|Users)/[^/\s:\"'`<>|]+"),
     re.compile(r"(?<![\w.~-])/root(?=/|\b)"),

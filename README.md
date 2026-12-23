@@ -62,7 +62,7 @@ Then, inside any repository:
 
 | Command | What it does |
 | --- | --- |
-| `/agent-friction:scan` | Maps the friction, then diagnoses it: reads what went wrong and what the humans said in every session, finds each cause in the repository and writes `.agent-friction/diagnosis.md` with the exact fix, its quotes and counts checked against the scan. Changes nothing else. |
+| `/agent-friction:scan` | Maps the friction, then diagnoses it: reads what went wrong and what the humans said in every session, finds each cause in the repository and writes `.agent-friction/diagnosis.md` with the exact fix, its quotes and figures checked against the scan. Changes nothing else. |
 | `/agent-friction:fix` | Checks each finding against the repository, proposes the smallest change for each (a line in `AGENTS.md`, a hook, a deny rule) and applies only what you approve. |
 | `/agent-friction:compare` | A week or two later: measures the sessions since the last fixes against the scan before them, so you see what went down. |
 
@@ -111,7 +111,7 @@ measurement, not the answer.
 
 Everything runs locally: no network calls, and the HTML report loads nothing. Excerpts are
 redacted and truncated. The JSON scan (and so every saved `.agent-friction/scan-*.json`) also
-keeps every message the humans typed, redacted, for the diagnosis. `--no-excerpts` removes all
+keeps the messages the humans typed (up to 400), redacted, for the diagnosis. `--no-excerpts` removes all
 transcript text. Details in
 [docs/usage.md](https://github.com/nurettincoban/agent-friction/blob/main/docs/usage.md#privacy) and [SECURITY.md](https://github.com/nurettincoban/agent-friction/blob/main/SECURITY.md).
 

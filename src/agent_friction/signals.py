@@ -2507,7 +2507,6 @@ _PLAIN_ESCAPE_RE = re.compile(r"[^A-Za-z0-9]")
 
 
 @lru_cache(maxsize=4096)
-@lru_cache(maxsize=4096)
 def _literals(pattern: str) -> tuple[tuple[str, ...], ...]:
     """What a search pattern asks for in plain text, per alternative: ``class (\\w+)Client\\(|
     make_client`` -> ``(("class ", "Client("), ("make_client",))``.

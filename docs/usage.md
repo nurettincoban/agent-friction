@@ -158,7 +158,7 @@ agent-friction compare before.json after.json --fail-on-regression
 before any transcripts arrive.
 
 Exit codes: `0` ok, `1` error (for example no transcripts found), `2` bad arguments, `3` gate
-tripped.
+tripped, or `check` found statements to correct.
 
 ## Apply the fixes
 
@@ -189,8 +189,9 @@ Then, inside a repository:
   lines that keep recurring), opens the files the evidence points at, and writes
   `.agent-friction/diagnosis.md`: each problem with the sessions it cost, the cause it found
   in the repository, and an exact fix, plus what it looked at and judged normal work. Before
-  it reports, `agent-friction check` looks up every quote, count, session and `file:line` in
-  that file and lists the ones that do not match, to be corrected. The
+  it reports, `agent-friction check` looks up the quotes, session labels, counts, tokens,
+  times and `file:line` references in that file and lists the ones that do not match, to be
+  corrected (not the causes, and not counts written as words). The
   steps it follows are in [plugin/diagnose.md](https://github.com/nurettincoban/agent-friction/blob/main/plugin/diagnose.md).
   It saves the scan and an interactive map there too, and changes nothing else.
 - `/agent-friction:fix` works from that diagnosis (or makes one), checks each problem against
@@ -309,8 +310,8 @@ Transcripts contain your code and sometimes your secrets, so:
 - Excerpts are redacted (API keys and tokens, `Authorization` headers, private keys, common
   password forms, credentials in URLs and `curl -u`, emails, high-entropy strings, your home
   directory) and truncated. Thinking blocks and assistant prose are never included.
-- With excerpts on (the default), the JSON scan and `-f investigate` also list every message a
-  human typed in these sessions, redacted, so that a diagnosis can read them; the HTML map does
+- With excerpts on (the default), the JSON scan and `-f investigate` also list the messages
+  humans typed in these sessions (up to 400, 400 characters each), redacted, so that a diagnosis can read them; the HTML map does
   not carry that list.
 - `--no-excerpts` removes all transcript text: prompts, quoted corrections, search patterns,
   command lines, and output. What remains is paths, counts, timestamps, and normalized command

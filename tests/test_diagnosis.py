@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import re
@@ -350,6 +351,39 @@ def test_the_message_that_made_the_agent_start_the_skill_belongs_to_it(tmp_path:
     assert out["conversation"][0]["turns"] == []
 
 
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "ok now fix the login bug in a.py",
+        "Thanks! Now add a login page in a.py",
+        "Both login tests fail in a.py, fix them",
+        "All tests are red",
+        "2 failing tests in a.py",
+        "No, leave that. Instead implement the new checkout flow",
+    ],
+)
+def test_work_asked_for_after_such_a_run_is_counted(tmp_path: Path, asked: str) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    s = Session("s", cwd=str(repo)).user(_slash("agent-friction:scan")).bash("ls", "a.py")
+    s.say("Shall I go on with the fixes?").user(asked).edit(f"{repo}/a.py")
+    s.user("No, that is wrong. Never edit a.py by hand").edit(f"{repo}/a.py", "new", "old")
+    out = _scan(tmp_path, [s])
+    assert out["totals"]["sessions"] == 1
+    assert out["totals"]["tool_calls"] == 2
+    assert out["totals"]["corrections"] == 1
+
+
+def test_a_subagent_of_such_a_run_belongs_to_it(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    main = Session("s", cwd=str(repo)).user("work").edit(f"{repo}/a.py").tick(600)
+    main.user(_slash("agent-friction:scan")).bash("ls", "a.py")
+    before = Session("s", cwd=str(repo), sidechain=True).user("look").grep("X").tick(700)
+    during = Session("s", cwd=str(repo), sidechain=True).tick(700).user("look").grep("Y")
+    assert _scan(tmp_path, [main, before, during])["totals"]["tool_calls"] == 2
+
+
 def test_other_commands_and_skills_are_work(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -379,8 +413,16 @@ def test_every_session_is_heard_when_turns_are_cut(
     out = _scan(tmp_path, sessions)
     assert [[t["text"] for t in s["turns"]] for s in out["conversation"]] == [
         ["do not push 0", "turn 2"],
-        ["do not push 1", "turn 2"],
+        ["do not push 1", "turn 1", "turn 2"],
     ]
+
+
+def test_more_sessions_than_turns_to_list_do_not_silence_all_of_them() -> None:
+    counts = [1] * (conversation.MAX_TURNS + 1)
+    rooms = conversation._rooms(counts, [i == 0 for i in range(len(counts))])
+    assert sum(rooms) == conversation.MAX_TURNS
+    assert rooms[0] == 1  # the human stopped the agent there
+    assert rooms[1] == 0  # the oldest of the others
 
 
 def test_a_command_without_output_ran_and_a_search_without_output_found_nothing(
@@ -468,6 +510,10 @@ def test_a_correct_diagnosis_passes(checked: tuple[dict[str, Any], Path]) -> Non
         ("Makefile:2", "Makefile:20", "the file has 2 lines"),
         ("`Makefile:2`", "`tools/lint.mk:2`", "there is no tools/lint.mk"),
         ("never use floats", "do not use floats", "word for word"),
+        ("**Fix:**", "Failed 99 times.\n**Fix:**", "at most 3 events"),
+        ("**Fix:**", "12 events in 3 sessions.\n**Fix:**", "no count in the evidence"),
+        ("**Fix:**", "It cost 40 minutes lost.\n**Fix:**", "no time in the evidence"),
+        ("S01, S02, S03 (3 of 3 sessions)", "S01, S9 (1 of 3 sessions)", "no session label"),
         ("**Fix:**", "**Cost so far:** 9.9k tokens\n**Fix:**", "no count in the evidence"),
     ],
 )
@@ -478,6 +524,25 @@ def test_a_slip_in_a_diagnosis_is_named(
     problems, _ = check_diagnosis(GOOD.replace(old, new), *checked, Path("x/scan-1.json"))
     assert len(problems) == 1
     assert says in problems[0]
+
+
+@pytest.mark.parametrize(
+    "true",
+    ["Failed 3 times.", "3 events in 3 sessions.", "It calls api.example.com:443.", "Uses S3."],
+)
+def test_true_statements_raise_no_alarm(checked: tuple[dict[str, Any], Path], true: str) -> None:
+    text = GOOD.replace("**Fix:**", f"{true}\n**Fix:**")
+    assert check_diagnosis(text, *checked, Path("x/scan-1.json"))[0] == []
+
+
+def test_a_session_without_the_problem_is_not_one_it_was_seen_in(
+    checked: tuple[dict[str, Any], Path],
+) -> None:
+    result, repo = copy.deepcopy(checked[0]), checked[1]
+    for item in result["commands"]:
+        item["score_detail"]["sessions"] = item["score_detail"]["sessions"][:2]
+    (problem,) = check_diagnosis(GOOD, result, repo)[0]
+    assert "nothing in S03 for make lint" in problem
 
 
 def test_words_said_in_another_session_are_named(checked: tuple[dict[str, Any], Path]) -> None:
@@ -502,9 +567,9 @@ def test_check_on_the_command_line(
     note.write_text(GOOD)
     argv = ["check", str(note), "--from", str(scan), "--repo", str(repo)]
     assert cli.main(argv) == 0
-    assert "can be looked up is right" in capsys.readouterr().out
+    assert "nothing wrong found" in capsys.readouterr().out
     note.write_text(GOOD.replace("3 of 3", "2 of 3"))
-    assert cli.main(argv) == 1
+    assert cli.main(argv) == 3
     assert "1 statement to correct" in capsys.readouterr().out
     scan.write_text(json.dumps({k: v for k, v in result.items() if k != "conversation"}))
     assert cli.main(argv) == 1

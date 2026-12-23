@@ -1,7 +1,8 @@
 """Command-line interface.
 
 Exit codes: 0 success, 1 runtime error (for example no transcripts found),
-2 usage error, 3 a ``--fail-on`` / ``--fail-on-regression`` gate tripped.
+2 usage error, 3 a ``--fail-on`` / ``--fail-on-regression`` gate tripped,
+or ``check`` found statements to correct.
 """
 
 from __future__ import annotations
@@ -1210,14 +1211,15 @@ def _cmd_check(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
         out += [f"- {problem}" for problem in problems]
     else:
         out += [
-            f"{args.diagnosis}: every quote, count and reference that can be looked up is right. "
-            "The causes are not checked."
+            f"{args.diagnosis}: nothing wrong found in its quotes, session labels, counts in "
+            "digits, tokens, times and file:line references. The causes, and counts written "
+            "as words, are not checked."
         ]
     if cited:
         out += ["", "The lines it cites (are they the ones meant?):"]
         out += [f"- {source}" for source in cited]
     _write(strip_controls("\n".join(out) + "\n"), None, stdout)
-    return EXIT_ERROR if problems else EXIT_OK
+    return EXIT_GATE if problems else EXIT_OK
 
 
 def _cmd_compare(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:

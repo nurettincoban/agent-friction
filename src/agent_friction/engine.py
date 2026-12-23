@@ -178,14 +178,23 @@ def _apply_window(
     return before, after
 
 
-#: A reply to a question of a running `/agent-friction:*` command, not new work.
+#: A reply to a running `/agent-friction:*` command and nothing else ("yes, apply 1 and 3").
+#: A message with one more word may ask for work, and work must not go missing.
 _REPLY_RE = re.compile(
-    r"\s*(?:yes|yep|yeah|no|ok|okay|sure|go ahead|apply|skip|all|only|both|none|thanks|\d)\b", re.I
+    r"(?:(?:yes|yep|yeah|no|nope|ok|okay|sure|fine|go ahead|please|thanks|thank you"
+    r"|do (?:it|that|so)|add (?:it|that|them)|apply|skip|leave|take|all|only|just|both|none"
+    r"|everything|nothing|of|them|these|those|it|the|first|second|third|last|ones?|two|three|four|five|items?"
+    r"|numbers?|changes?|and|but|not|except|\d+)(?!\w)|[\s.,;:!#&()-])+",
+    re.I,
 )
-MAX_REPLY_CHARS = 60
+
+MAX_REPLY_CHARS = 200
+
+#: When runs of this tool started and ended (``None``: with the session), per session id.
+_Spans = dict[str, list[tuple[datetime, datetime | None]]]
 
 
-def _leave_out_own_runs(stream: Stream) -> list[datetime | None]:
+def _leave_out_own_runs(stream: Stream, all_spans: _Spans) -> list[datetime | None]:
     """Take out what ran under `/agent-friction:*`; returns when each such run started.
 
     Reading evidence about friction is not work on the repository: counted, it would add
@@ -219,20 +228,17 @@ def _leave_out_own_runs(stream: Stream) -> list[datetime | None]:
                     spans.append((event.ts, None))
             running = True
             continue
-        if running and event.kind == model.USER_MESSAGE:
-            # a longer message that answers no question may ask for something new
-            answer = _REPLY_RE.match(event.text) and (
-                event.after_question or len(event.text) <= MAX_REPLY_CHARS
-            )
-            if event.synthetic or not answer:
-                running = False
-                if spans and spans[-1][1] is None and event.ts is not None:
-                    spans[-1] = (spans[-1][0], event.ts)
+        reply = len(event.text) <= MAX_REPLY_CHARS and _REPLY_RE.fullmatch(event.text)
+        if running and event.kind == model.USER_MESSAGE and (event.synthetic or not reply):
+            running = False
+            if spans and spans[-1][1] is None and event.ts is not None:
+                spans[-1] = (spans[-1][0], event.ts)
         if running and event.call_id not in answered:
             continue
         if event.kind == model.TOOL_CALL:
             answered.add(event.call_id)
         kept.append(event)
+    all_spans.setdefault(stream.session_id, []).extend(spans)
     # What is left of a session that did nothing else is no session.
     works = any(event.kind == model.TOOL_CALL for event in kept)
     stream.events = kept if works else []
@@ -246,6 +252,13 @@ def _leave_out_own_runs(stream: Stream) -> list[datetime | None]:
         )
     ]
     return runs
+
+
+def _within(stream: Stream, spans: Iterable[tuple[datetime, datetime | None]]) -> bool:
+    first = next((e.ts for e in stream.events if e.ts is not None), None)
+    return first is not None and any(
+        start <= first and (end is None or first < end) for start, end in spans
+    )
 
 
 def _load(
@@ -262,6 +275,7 @@ def _load(
     Files that cannot be read are skipped and noted in ``unreadable`` with the reason.
     """
     seen: dict[str, str] = {}
+    spans: _Spans = {}
     parsed: list[ParsedFile] = []
     context: dict[str, tuple[list[model.Event], list[model.Event]]] = {}
     for done, path in enumerate(files):
@@ -273,12 +287,19 @@ def _load(
             if unreadable is not None:
                 unreadable.append((path, read_error(exc)))
             continue
-        bounded = since is not None or until is not None
         for stream in item.streams:
             here = dataclasses.replace(stream)
-            started = _leave_out_own_runs(stream)
+            started = _leave_out_own_runs(stream, spans)
             if own_runs is not None:
                 own_runs.extend(here for ts in started if _in_window(ts, since, until))
+        parsed.append(item)
+    bounded = since is not None or until is not None
+    for item in parsed:
+        for stream in item.streams:
+            if stream.sidechain and _within(stream, spans.get(stream.session_id, ())):
+                stream.events = []  # a subagent that such a run started
+                stream.usage = []
+                continue
             if bounded and stream.events and all(e.ts is None for e in stream.events):
                 # Nobody can say when this session happened. Inside a window it would be
                 # inside every window, and a before/after pair would count it twice.
@@ -290,7 +311,6 @@ def _load(
             if (before or after) and stream.events:
                 context[stream.key] = (before, after)
         item.streams = [s for s in item.streams if s.events]
-        parsed.append(item)
     if progress is not None:
         progress("reading transcript", len(files), len(files))
     return parsed, context

@@ -355,9 +355,34 @@ def _typed(key: str, place: str) -> str:
 #: A human's reason for declining that forbids for good ("never ..."), not one that
 #: defers ("don't, I'll do it myself", "not yet").
 _FORBIDS_RE = re.compile(
-    r"\b(?:never(?! ?mind\b)|must not|mustn'?t|not allowed|forbidden|(?:don'?t|do not) ever)\b",
+    r"\b(?:must not|mustn'?t|not allowed|forbidden|(?:don'?t|do not) ever)\b"
+    # "never" as an order: it opens the clause, or follows who is told ("agents must never")
+    r"|(?:^|[.,;:!?()\u2013\u2014-]\s*|\b(?:we|should|must|please|and|or|so|agents?|claude|to|said"
+    r"|told you|can|may|will)\s+)never\s+(?:ever\s+)?(?!mind\b)(?P<verb>[a-z]+)",
     re.I,
 )
+#: "never asked", "never worked": what did not happen, no order.
+_PAST_RE = re.compile(
+    r"\w+ed|was|were|did|had|got|said|went|saw|told|gave|meant|ran|broke|knew|thought|wrote|made"
+    r"|took|came|been|happens|works",
+    re.I,
+)
+#: "never push without running the tests" forbids only some pushes.
+_CONDITION_RE = re.compile(
+    r"\b(?:without|unless|until|till|before|except|if|when|while|after|directly|straight)\b", re.I
+)
+
+
+def _forbids(reason: str) -> bool:
+    """Does the reason rule the command out for good, whatever the circumstances?"""
+    if _DEFERS_RE.search(reason) or _CONDITION_RE.search(reason):
+        return False
+    return any(
+        not (verb := match.group("verb")) or not _PAST_RE.fullmatch(verb)
+        for match in _FORBIDS_RE.finditer(reason)
+    )
+
+
 _DEFERS_RE = re.compile(
     r"\b(?:yet|for now|right now|now|today|first|later|i'?ll|i will|let me)\b", re.I
 )
@@ -890,7 +915,7 @@ class _Rules:
         if self.quote is None:
             return {}
         reasons = [f.detail["reason"] for f in found if f.detail.get("reason")]
-        if sum(1 for r in reasons if _FORBIDS_RE.search(r)) * 2 < len(reasons):
+        if sum(1 for r in reasons if _forbids(r)) * 2 < len(reasons):
             return {}  # one "never" among other reasons is no rule of the house
         for finding in found:
             reason = finding.detail.get("reason", "")
@@ -899,7 +924,7 @@ class _Rules:
             # with the secret masked would match nothing).
             if step and redact(step) != step:
                 continue
-            if step and _FORBIDS_RE.search(reason) and not _DEFERS_RE.search(reason):
+            if step and _forbids(reason):
                 said = self.quote(reason.strip().rstrip("."), QUOTE_CHARS)
                 return {
                     "agents_md": f"never run {code(step)}: {said}.",

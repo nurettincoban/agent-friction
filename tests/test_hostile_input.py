@@ -65,6 +65,31 @@ def test_a_declined_command_without_a_secret_still_gives_its_rule(tmp_path: Path
     assert any("git push" in line["line"] for line in result["paste"]["agents_md"])
 
 
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "I never asked you to commit this",
+        "that never worked on this machine, use pnpm",
+        "never push without running the tests",
+        "it was never meant to run here",
+        "never mind",
+    ],
+)
+def test_a_reason_that_does_not_forbid_gives_no_rule(tmp_path: Path, reason: str) -> None:
+    result = scan(tmp_path, lambda s: s.reject("Bash", {"command": "git push"}, reason))
+    assert result["paste"]["deny"] == []
+    assert not any("never run" in line["line"].lower() for line in result["paste"]["agents_md"])
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["never push", "Please never push to main", "no. never push!", "agents must not push"],
+)
+def test_a_reason_that_forbids_gives_the_rule(tmp_path: Path, reason: str) -> None:
+    result = scan(tmp_path, lambda s: s.reject("Bash", {"command": "git push"}, reason))
+    assert [rule["rule"] for rule in result["paste"]["deny"]] == ["Bash(git push:*)"]
+
+
 def test_the_value_of_a_secret_option_is_no_make_target() -> None:
     [step] = attribution.parse_command("make --token abcdefgh deploy").steps
     assert step.key == "make deploy"
@@ -87,6 +112,9 @@ def test_the_value_of_a_secret_option_is_no_make_target() -> None:
         f"sqlplus scott/{SECRET}@orcl",
         f"ssh-keygen -t ed25519 -N {SECRET} -f k",
         f"[sudo] password for bob: {SECRET}",
+        f"curl -uadmin:{SECRET} https://x.test",
+        f'deploy --client-secret "two {SECRET}"',
+        f"postgres://user:pa/{SECRET}@db.test/x",
         "token shpat_c49955be3e312c12" + f"3e1586{SECRET}",
     ],
 )
@@ -106,6 +134,25 @@ def test_secrets_in_the_forms_tools_write_them(text: str) -> None:
         "zip -r out.zip src",
         "/users/42/orders",
         "Users table: /srv/Users.csv",
+        "the token is expired, refresh it",
+        "the password is wrong",
+        "password: string;",
+        "def authenticate(token: str) -> User:",
+        "auth: handle expired sessions",
+        "tests/auth::test_login",
+        "basic authentication",
+        "key=customer_id",
+        "Session=sessionmaker(bind=engine)",
+        "KEYBOARD_LAYOUT=german make",
+        "TOKENIZERS_PARALLELISM=false pytest",
+        "pwd=$(pwd)",
+        "make re_index_everything_2024_batch",
+        "src/re_export_components_index_v2.ts",
+        "key-value-store-configuration-v2-adapter",
+        "curl /c/users/list",
+        "src/-home-page.tsx",
+        "http://localhost:8080/pkg@1.2",
+        "npm run test -- --auth none",
     ],
 )
 def test_ordinary_text_near_those_forms_is_kept(text: str) -> None:

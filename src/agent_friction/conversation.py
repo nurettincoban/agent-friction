@@ -155,10 +155,10 @@ def session_turns(
             }
         )
     sessions.sort(key=lambda s: (s["started"] or "", s["session_id"]))
-    share = _share([len(session["turns"]) for session in sessions])
-    for session in sessions:
+    rooms = _rooms([len(s["turns"]) for s in sessions], [_stopped(s) for s in sessions])
+    for session, room in zip(sessions, rooms, strict=True):
         turns = session["turns"]
-        if len(turns) > share:
+        if len(turns) > room:
             # refusals and interruptions first (each is a human stopping the agent), then
             # what was typed unasked, then answers; the latest of each kind
             rank = sorted(
@@ -169,16 +169,28 @@ def session_turns(
                     -i,
                 ),
             )
-            session["turns"] = [turns[i] for i in sorted(rank[:share])]
-            session["cut"] = len(turns) - share  # turns left out
+            session["turns"] = [turns[i] for i in sorted(rank[:room])]
+            session["cut"] = len(turns) - room  # turns left out
     return sessions
 
 
-def _share(counts: Sequence[int]) -> int:
-    """The most turns one session may list for the scan to stay within ``MAX_TURNS``."""
-    if sum(counts) <= MAX_TURNS:
-        return max(counts, default=0)
-    share = 0
-    while sum(min(n, share + 1) for n in counts) <= MAX_TURNS:
-        share += 1
-    return share
+def _stopped(session: dict[str, Any]) -> bool:
+    return any(turn["kind"] != "message" for turn in session["turns"])
+
+
+def _rooms(counts: Sequence[int], stopped: Sequence[bool]) -> list[int]:
+    """How many turns each session may list for the scan to stay within ``MAX_TURNS``.
+
+    One each in turn, so that no session is silent while another is long. A round that
+    cannot be finished goes to sessions where a human stopped the agent, then to the
+    newest (the last ones).
+    """
+    order = sorted(range(len(counts)), key=lambda i: (not stopped[i], -i))
+    rooms = [0] * len(counts)
+    left = min(MAX_TURNS, sum(counts))
+    while left:
+        for i in order:
+            if left and rooms[i] < counts[i]:
+                rooms[i] += 1
+                left -= 1
+    return rooms
