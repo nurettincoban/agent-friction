@@ -564,21 +564,48 @@ _ARMOR_RE = re.compile(r"-----BEGIN [^-\n]*-----.*?(?:-----END [^-\n]*-----|\Z)"
 #: at a time, which is quadratic: 400 KB takes ten seconds. It is cut out beforehand.
 MAX_WORD_CHARS = 65536
 _N = f"{{{MAX_WORD_CHARS},}}"  # the quantifier "{65536,}"
-_LONG_WORD_RES = (
-    (re.compile(r"'[^']" + _N + "'"), "'LONG-DATA'"),
-    (re.compile(r'"(?:[^"\\]|\\.)' + _N + '"', re.S), '"LONG-DATA"'),
-    (re.compile(r"[^\s'\"]" + _N), "LONG-DATA"),
+_LONG_SINGLE_RE = re.compile(r"'[^']" + _N + "'")
+_LONG_BARE_RE = re.compile(r"[^\s'\"]" + _N)
+_LONG_OPEN_SINGLE_RE = re.compile(r"'[^']" + _N + r"\Z")
+#: What follows an opening double quote, up to where it closes or the text ends. Written
+#: without a choice at every character, which is several times slower on a megabyte.
+_DOUBLE_QUOTED_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*', re.S)
+
+
+def _cut_long_double(text: str, closed: bool) -> str:
+    """Replace the long double-quoted strings that close (or the one that never does)."""
+    out: list[str] = []
+    done = 0
+    start = text.find('"')
+    while start != -1:
+        found = _DOUBLE_QUOTED_RE.match(text, start)
+        assert found is not None  # it starts at a quote
+        end = found.end()
+        closes = text[end : end + 1] == '"'
+        if end - start > MAX_WORD_CHARS and (closes if closed else end == len(text)):
+            out += [text[done:start], '"LONG-DATA"']
+            done = end + 1 if closes else end
+            start = text.find('"', done)
+        else:
+            # Its closing quote may be the opening one of the next. The quotes before that
+            # are all escaped, and a match from any of them would end at the same place.
+            start = text.find('"', end)
+    return "".join([*out, text[done:]])
+
+
+def _cut_long_words(text: str) -> str:
+    text = _LONG_SINGLE_RE.sub("'LONG-DATA'", text)
+    text = _cut_long_double(text, closed=True)
+    text = _LONG_BARE_RE.sub("LONG-DATA", text)
     # ... and a quote that opens and never closes
-    (re.compile(r"'[^']" + _N + r"\Z"), "'LONG-DATA'"),
-    (re.compile(r'"(?:[^"\\]|\\.)' + _N + r"\Z", re.S), '"LONG-DATA"'),
-)
+    text = _LONG_OPEN_SINGLE_RE.sub("'LONG-DATA'", text)
+    return _cut_long_double(text, closed=False)
 
 
 def _tokenize(command: str) -> list[str]:
     text = _ARMOR_RE.sub("ARMORED-DATA", _strip_heredocs(command))
     if len(text) > MAX_WORD_CHARS:
-        for pattern, stand_in in _LONG_WORD_RES:
-            text = pattern.sub(stand_in, text)
+        text = _cut_long_words(text)
     lines = text.replace("\\\n", " ")
     lexer = shlex.shlex(lines.replace("\n", " ; "), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True

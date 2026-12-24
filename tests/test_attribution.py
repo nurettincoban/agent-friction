@@ -904,6 +904,7 @@ def test_selects_failures(command: str, expected: bool) -> None:
         ('echo "' + "a b " * 100_000 + '" | wc -c', "wc"),
         ("echo '" + "a b " * 500_000, "echo"),  # a quote that never closes, 2 MB
         ('pytest -k "' + "a b " * 500_000, "pytest"),
+        ('pytest -k "' + '\\"' * 200_000, "pytest"),  # nothing but escaped quotes
     ],
 )
 def test_a_huge_word_does_not_stall_the_parser(command: str, key: str) -> None:
