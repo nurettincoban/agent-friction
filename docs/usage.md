@@ -62,6 +62,7 @@ agent-friction sources                       # which transcripts it found
 agent-friction scan -f prompt                # the fixes, as a task for your agent
 agent-friction scan -f investigate           # all the evidence, laid out for a diagnosis
 agent-friction scan --since before.json      # only what came after a saved scan
+agent-friction check diagnosis.md --from scan.json  # are its quotes and counts right?
 ```
 
 By default it finds Claude Code sessions for the repo (its subdirectories, its git worktrees, and
@@ -108,7 +109,7 @@ pass them again; the command says so.
 | Verdict | Meaning |
 |---|---|
 | `regressed` / `new` | More friction per exposed session than before, or friction that was not there |
-| `improved` | Less friction per exposed session, by more than noise |
+| `improved` | Less friction per exposed session, by more than noise; or agents moved to the advised command and the old one now fails in far fewer of all sessions |
 | `resolved` | Agents still touched it afterwards, with no friction |
 | `replaced` | The fix was "use `make test`, not `pytest`": agents stopped running the old command, and the recommended one ran cleanly |
 | `enforced` | A hook or deny rule added on the advice now refuses the call, and agents go another way |
@@ -157,7 +158,7 @@ agent-friction compare before.json after.json --fail-on-regression
 before any transcripts arrive.
 
 Exit codes: `0` ok, `1` error (for example no transcripts found), `2` bad arguments, `3` gate
-tripped.
+tripped, or `check` found statements to correct.
 
 ## Apply the fixes
 
@@ -184,10 +185,13 @@ agent-friction, so there is nothing else to install; it needs Python 3.10 or new
 Then, inside a repository:
 
 - `/agent-friction:scan` maps the friction, then **diagnoses** it: the session reads
-  everything the scan saw (`scan -f investigate`: every session, every human turn, the error
+  everything the scan saw (`scan -f investigate`: every session, the human turns (400 at most, shared out over the sessions), the error
   lines that keep recurring), opens the files the evidence points at, and writes
   `.agent-friction/diagnosis.md`: each problem with the sessions it cost, the cause it found
-  in the repository, and an exact fix, plus what it looked at and judged normal work. The
+  in the repository, and an exact fix, plus what it looked at and judged normal work. Before
+  it reports, `agent-friction check` looks up the quotes, session labels, counts, tokens,
+  times and `file:line` references in that file and lists the ones that do not match, to be
+  corrected (not the causes, and not counts written as words). The
   steps it follows are in [plugin/diagnose.md](https://github.com/nurettincoban/agent-friction/blob/main/plugin/diagnose.md).
   It saves the scan and an interactive map there too, and changes nothing else.
 - `/agent-friction:fix` works from that diagnosis (or makes one), checks each problem against
@@ -195,14 +199,15 @@ Then, inside a repository:
   that removes the cause, and the line for your instruction file), and applies only the ones
   you approve.
   Run it again later and it first tells you what went down since the last time.
-- `/agent-friction:compare` reads only the sessions since the last saved scan
-  (`scan --since that-scan.json`) and compares the two, file by file and command by command.
+- `/agent-friction:compare` reads only the sessions since the scan the last fixes were made
+  from (or the newest one, if none were; `scan --since that-scan.json`) and compares the two, file by file and command by command.
   Run it after a week or two of agent work.
 
 `scan` and `fix` accept scan options, such as `/agent-friction:scan --since 30d`; `compare`
-takes two saved scans, or none to use the latest. The scan files quote transcript text, so
+takes two saved scans, one to measure from, or none. The scan files quote transcript text, so
 each command asks whether to add `.agent-friction/` to `.gitignore` while it is not ignored.
-`compare` waits for at least 3 sessions after the scan before it reports verdicts.
+`compare` waits for at least 3 sessions after the scan before it reports verdicts. What runs
+under these commands is left out of every scan: it is not work on the repository.
 
 If you installed the command line tool instead, `agent-friction install-skill` puts the fix
 workflow alone into `~/.claude/skills` (or `--project .` for this repository), as
@@ -305,8 +310,8 @@ Transcripts contain your code and sometimes your secrets, so:
 - Excerpts are redacted (API keys and tokens, `Authorization` headers, private keys, common
   password forms, credentials in URLs and `curl -u`, emails, high-entropy strings, your home
   directory) and truncated. Thinking blocks and assistant prose are never included.
-- With excerpts on (the default), the JSON scan and `-f investigate` also list every message a
-  human typed in these sessions, redacted, so that a diagnosis can read them; the HTML map does
+- With excerpts on (the default), the JSON scan and `-f investigate` also list the messages
+  humans typed in these sessions (up to 400, 400 characters each), redacted, so that a diagnosis can read them; the HTML map does
   not carry that list.
 - `--no-excerpts` removes all transcript text: prompts, quoted corrections, search patterns,
   command lines, and output. What remains is paths, counts, timestamps, and normalized command

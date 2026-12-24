@@ -12,9 +12,11 @@ import fnmatch
 import posixpath
 import re
 import statistics
+from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import lru_cache
 
 from agent_friction import model
 from agent_friction.adapters.common import QUESTION_TOOL_RE, strip_error_tags
@@ -23,12 +25,14 @@ from agent_friction.attribution import (
     HOUSEKEEPING_PROGRAMS,
     INTERPRETERS,
     MATCH_FILTERS,
+    MOVE_PROGRAMS,
     SETUP_PROGRAMS,
     ParsedCommand,
     PathResolver,
     Step,
     command_role,
     denied_step,
+    does_same_job,
     ends_looking,
     env_copy,
     in_sequence,
@@ -55,9 +59,11 @@ from agent_friction.attribution import (
     setup_label,
     status_is_last_steps,
     tool_family,
+    wrapper_for,
     written_file,
 )
 from agent_friction.model import Event, Finding, Stream, Target
+from agent_friction.redact import redact
 
 
 @dataclass(frozen=True)
@@ -188,7 +194,17 @@ PROBE_FILE_RE = re.compile(
     r")$",
     re.I,
 )
-_FILE_NAME_RE = re.compile(r"[\w.-]*[A-Za-z][\w.-]*")
+_FILE_NAME_RE = re.compile(r"[\w.-]+")
+#: Longer words name no file anyone looks for.
+MAX_FILE_NAME_CHARS = 255
+#: Empty searches a later write can still explain, and edits a later search can confirm.
+MAX_PENDING_SEARCHES = 200
+
+
+@lru_cache(maxsize=65536)
+def _is_probe_file(word: str) -> bool:
+    return PROBE_FILE_RE.search(word) is not None
+
 
 CATALOG: tuple[SignalDef, ...] = (
     SignalDef(
@@ -435,6 +451,8 @@ INVOCATION_ERROR_RE = re.compile(
     r"|(?:[\w./-]+: )?can't open file .*"
     r"|(?:Error|node:internal\S*): Cannot find module .*"
     r"|.*Cannot find module '[^']+'\s*"
+    # Windows PowerShell 5 has no `&&`: it refused the line before running any of it
+    r"|.*The token '(?:&&|\|\|)' is not a valid statement separator.*"
     # the tool rejected how it was called
     r"|(?:[\w./-]+: )?(?:error|ERROR): (?:unrecognized arguments?|unknown (?:option|flag|command)"
     r"|unexpected argument|no such (?:option|command)|invalid choice|file or directory not found)"
@@ -473,6 +491,7 @@ INVOCATION_ERROR_RE = re.compile(
     r")$",
     re.M,
 )
+_NO_AND_AND_RE = re.compile(r"The token '(?:&&|\|\|)' is not a valid statement separator")
 #: The same install/build shapes on their own: they identify the failing step of a chain.
 INSTALL_FAILURE_RE = re.compile(r"^(?:" + _INSTALL_SHAPES + r")$", re.M)
 #: Output that only the named kind of step prints, used to tell which step of
@@ -1183,9 +1202,10 @@ HYGIENE_PATTERN_RE = re.compile(
 _SEARCH_WORD_RE = re.compile(r"[A-Z]?[a-z0-9]{2,}|[A-Z]{3,}")
 
 
-def _search_words(text: str) -> set[str]:
+@lru_cache(maxsize=4096)
+def _search_words(text: str) -> frozenset[str]:
     """The words of a search pattern or path (``RefundPolicy`` -> refund, policy)."""
-    return {w.casefold() for w in _SEARCH_WORD_RE.findall(text) if len(w) >= 4}
+    return frozenset(w.casefold() for w in _SEARCH_WORD_RE.findall(text) if len(w) >= 4)
 
 
 #: Where a build target or script the agent asked for turned out not to exist.
@@ -1227,10 +1247,21 @@ _TEST_COUNT_RE = re.compile(r"\b(\d+) (passed|failed|errors?|skipped|xfailed|xpa
 _SELECTING_OPTIONS = frozenset(
     {"-k", "-m", "-t", "-run", "--run", "--filter", "--grep", "-g", "--testNamePattern"}
     | {"--tests", "--lf", "--last-failed", "--ff", "--only", "--test", "--testPathPattern"}
+    # ... and options that leave some out: what they skip may be what failed
+    | {"--deselect", "--ignore", "--ignore-glob", "--exclude", "--skip", "-skip"}
+    | {"--exclude-task", "--testPathIgnorePatterns"}
 )
 _SWITCHES = frozenset(
     {"-q", "-qq", "-x", "-v", "-vv", "-s", "-l", "--verbose", "--quiet", "--run", "--ci", "--"}
     | {"--no-cov", "--no-header", "--exitfirst", "--silent", "--bail", "--watchAll=false"}
+)
+#: Words that change how a run reports, not what it runs.
+_REPORTING_RE = re.compile(
+    r"^(?:-v+|-q+|-r\w*|--tb(?:=\w+)?|--durations(?:=\d+)?|--no-?cov(?:erage)?|--colou?r(?:=\w+)?"
+    r"|--no-colou?r|--no-header|--showlocals|--nocapture|--show-output|--stacktrace|--info|--debug"
+    r"|--console=\w+|--plain|--full-trace|--detectOpenHandles|--reporters?=\S+"
+    r"|-count=1|--watch(?:All)?|\./\.\.\.|--rerun-tasks|--no-build-cache|--no-cache|--verbosity|--logger|-B|-U|-e|-X"
+    r"|[A-Z][A-Z_]*=\S*|short|long|line|minimal|normal|detailed|quiet)$"
 )
 _SELECTED_PATH_RE = re.compile(
     r"^(?:\./)?[\w@.-]+(?:/[\w@.+-]+)*(?:/|\.[A-Za-z]{1,5})?(?:::[^\s]+|:\d+)?$"
@@ -1326,6 +1357,27 @@ def selection(line: str) -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(paths), frozenset(options)
 
 
+def plain_rerun(red: str, green: str) -> bool:
+    """Is ``green`` the test line ``red`` run again: did it run the same tests, the same way?
+
+    Only options that change the report may differ, and what each line picks out (which
+    ``_covered`` has compared). Anything else added or left out (``-p core``,
+    ``-m "not slow"``, ``--maxWorkers=1``) may be why the second run passed, and an
+    unknown word is never taken for harmless: "flaky" is a claim about the test.
+    """
+    was, now = _test_words(red), _test_words(green)
+    differing = [w for w in now if w not in was] + [w for w in was if w not in now]
+    picked = [p for line in (red, green) for group in selection(line) for p in group]
+    picked += [n for line in (red, green) for name in selected_names(line) for n in name.split()]
+    return all(
+        w in _SWITCHES
+        or _REPORTING_RE.match(w) is not None
+        or w.removeprefix("./").strip("^$'\"") in picked
+        or w.split("=", 1)[0] in picked
+        for w in differing
+    )
+
+
 def selects(selected: str, test: str) -> bool:
     """Does the selection ``selected`` (a path or node id) include the test file ``test``?"""
     path = selected.split("::", 1)[0].removesuffix("/...").rstrip("/")
@@ -1376,7 +1428,8 @@ _PORT_IN_USE_RE = re.compile(
 _NO_NETWORK_RE = re.compile(
     r"curl: \(6\) |Could not resolve host|unable to resolve host address"
     r"|Temporary failure in name resolution|Name or service not known"
-    r"|getaddrinfo (?:ENOTFOUND|EAI_AGAIN)|nodename nor servname provided",
+    r"|getaddrinfo (?:ENOTFOUND|EAI_AGAIN)|nodename nor servname provided"
+    r"|npm (?:ERR!|error) (?:code (?:ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN)|network )",
     re.I,
 )
 _DISK_FULL_RE = re.compile(r"\bENOSPC\b|No space left on device", re.I)
@@ -1419,6 +1472,13 @@ ENV_VARIABLE = "variable"
 ENV_PORT = "port"
 ENV_DISK = "disk"
 ENV_NETWORK = "network"
+ENV_LOCK = "lock"
+#: A build that cannot replace a file because a running program holds it (Windows).
+_FILE_LOCKED_RE = re.compile(
+    r"error MSB30(?:2[17]|61)\b[^\n]*(?:locked by|being used by another process|Access to the path)"
+    r"|error LNK1104: cannot open file '[^'\n]+\.(?:exe|dll)'",
+    re.I,
+)
 
 
 def environment_error(output: str) -> tuple[str, str] | None:
@@ -1426,8 +1486,9 @@ def environment_error(output: str) -> tuple[str, str] | None:
 
     ``kind`` is ``service`` (something the command talks to is not running),
     ``auth`` (credentials missing or expired), ``variable`` (an environment
-    variable is not set), ``port`` (the port a server wants is taken) or ``disk``
-    (no space left). ``name`` is the service from a fixed vocabulary
+    variable is not set), ``port`` (the port a server wants is taken), ``disk``
+    (no space left), ``network`` or ``lock`` (a running program holds a file it must
+    replace). ``name`` is the service from a fixed vocabulary
     ("PostgreSQL", "the Docker daemon", "the service on port 8080"), the
     variable's name, or empty.
     """
@@ -1437,6 +1498,8 @@ def environment_error(output: str) -> tuple[str, str] | None:
         return ENV_PORT, ""
     if _NO_NETWORK_RE.search(output):
         return ENV_NETWORK, ""
+    if _FILE_LOCKED_RE.search(output):
+        return ENV_LOCK, ""
     down = _SERVICE_DOWN_RE.search(output)
     if down is not None:
         port = _PORT_RE.search(output)
@@ -1452,6 +1515,17 @@ def environment_error(output: str) -> tuple[str, str] | None:
     if _AUTH_RE.search(output):
         return ENV_AUTH, ""
     return None
+
+
+_ERROR_LINE_RE = re.compile(r"\b(?:error|fatal|failed|denied|cannot|could not)\b", re.I)
+
+
+def _environment_failure(output: str) -> bool:
+    """Does a line of ``output`` that reports an error blame the environment?"""
+    return any(
+        _ERROR_LINE_RE.search(line) and environment_error(line) is not None
+        for line in output.splitlines()
+    )
 
 
 #: Commands that keep running until stopped. Run in the foreground they can only end in
@@ -1612,7 +1686,8 @@ _SOFTENER_RE = re.compile(
     r"|(?:wait|oh|hang on|hold on),? (?:also|and also|one more thing|additionally|while you)"
     # the human takes the blame, or is only asking
     r"|my (?:bad|fault|mistake)"
-    r"|just (?:curious|wondering|asking|checking|confirming|making sure)"
+    r"|just (?:testing|trying (?:it|something|things)(?: out)?|curious|wondering|asking"
+    r"|checking|confirming|making sure)"
     r"|out of curiosity|no complaints?|not complaining|curious|genuine(?:ly)? (?:question|asking)"
     # an acknowledgement: "you removed the flag as asked, now ..."
     r"|as (?:asked|requested|expected|planned|discussed|agreed|i (?:asked|wanted|said))"
@@ -1620,6 +1695,8 @@ _SOFTENER_RE = re.compile(
     r"|before your (?:change|changes|edit|edits|commit|commits|fix|pr)|not caused by you(?:r \w+)?"
     r"|already (?:broken|failing|red)|(?:was|were|been) already there|pre-?existing"
     r"|not (?:related to|because of) your"
+    r"|(?:that's|it's|that is|it is) (?:the |an? )?(?:infra|ops|platform|other|backend|frontend)"
+    r" (?:team|people|folks|issue|problem)"
     r"|since (?:yesterday|last (?:night|week|month|\w+day)|this morning|\w+day|before)"
     r"|for (?:days|weeks|months|a while|ages))\b",
     re.I,
@@ -1797,6 +1874,14 @@ _STRONG_CORRECTION: tuple[tuple[str, re.Pattern[str], bool], ...] = tuple(
             "never …",
             _OPEN + r"(?:again\s*[:,—-]*\s*)?never (?!mind\b|seen\b|heard\b|been\b|had\b)"
             rf"(?:{_NEVER_DO})\b",
+            False,
+        ),
+        (
+            # "Please don't hand-edit schema.py at all, ever"
+            "don't … ever",
+            _OPEN + r"(?:please |pls )?(?:don't|do not) (?:ever |(?:hand|manually)[ -]?edit\b"
+            r"|(?!forget|worry|bother|need|hesitate|mind)\w+\b[^.!?\n]{0,60}"
+            r"\b(?:ever(?: again)?|at all|by hand)(?=\s*(?:[.,;!—-]|$)))",
             False,
         ),
         (
@@ -1987,6 +2072,14 @@ _INSTRUCTION_CUES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             "there's already X",
             r"\bthere(?:'s| is| are) already (?:an? |the )?`?[\w./-]+`?(?: \w+){0,3} "
             r"(?:for (?:this|that|it|these)|that (?:does|handles|converts))\b",
+        ),
+        (
+            # "use `httpx`, not `requests`", "we use pnpm here instead of npm"
+            "use X, not Y",
+            _OPEN + r"(?:please |we (?:always |only )?|always )?use `?[\w./@:-]+`?"
+            r"(?: (?:here|in this repo))?(?:,? not |,? never )`?[\w./@:-]+`?(?=[\s.,;!]|$)"
+            r"|" + _OPEN + r"we (?:always |only )?use `?[\w./@:-]+`?(?: (?:here|in this repo))?"
+            r" (?:instead of|rather than) `?[\w./@:-]+`?(?=[\s.,;!]|$)",
         ),
         (
             # "Hang on: threshold in mm please"
@@ -2409,16 +2502,82 @@ def _epoch(event: Event | None) -> float | None:
     return event.ts.timestamp() if event is not None and event.ts is not None else None
 
 
+#: Escapes that stand for one plain character: ``\\.``, ``\\(``, ``\\-``.
+_PLAIN_ESCAPE_RE = re.compile(r"[^A-Za-z0-9]")
+
+
+@lru_cache(maxsize=4096)
+def _literals(pattern: str) -> tuple[tuple[str, ...], ...]:
+    """What a search pattern asks for in plain text, per alternative: ``class (\\w+)Client\\(|
+    make_client`` -> ``(("class ", "Client("), ("make_client",))``.
+
+    The pattern was written for ripgrep, which runs in linear time. Python's ``re`` does
+    not: an ordinary ``(\\w+\\s*)+\\(`` can take it hours on one line, with no way to stop
+    it. So no pattern from a transcript is ever run; the fixed parts of it are enough to
+    tell whether a later edit is about the same name.
+    """
+    alternatives: list[tuple[str, ...]] = []
+    runs: list[str] = []
+    run = ""
+    depth = 0
+    at = 0
+
+    def flush() -> None:
+        nonlocal run
+        if run:
+            runs.append(run)
+        run = ""
+
+    while at < len(pattern):
+        char = pattern[at]
+        at += 1
+        plain = ""
+        if char == "\\" and at < len(pattern):
+            if _PLAIN_ESCAPE_RE.match(pattern[at]):
+                plain = pattern[at]
+            at += 1
+        elif char == "[":
+            end = pattern.find("]", at + 1)
+            at = end + 1 if end >= 0 else len(pattern)
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif char == "|" and depth == 0:
+            flush()
+            alternatives.append(tuple(runs))
+            runs = []
+            continue
+        elif char in "?*{":
+            run = run[:-1]  # what stands before it may be absent
+            if char == "{":
+                end = pattern.find("}", at)
+                at = end + 1 if end >= 0 else at
+        elif char not in ".^$+|":
+            plain = char
+        if plain and depth == 0:
+            run += plain
+        else:
+            flush()
+    flush()
+    alternatives.append(tuple(runs))
+    kept = (tuple(run for run in runs if run.strip()) for runs in alternatives)
+    # two characters are in every file
+    return tuple(runs for runs in kept if any(len(run) >= 3 for run in runs))
+
+
 def _text_matches(pattern: str, text: str) -> bool:
     """Does written ``text`` contain what an earlier search looked for?"""
-    if not text:
+    if not text or not pattern:
         return False
     if pattern in text:
         return True
-    try:
-        return re.search(pattern, text) is not None
-    except re.error:
-        return False
+    for runs in _literals(pattern):
+        if all(run in text for run in runs) and (
+            len(runs) == 1 or any(all(run in line for run in runs) for line in text.split("\n"))
+        ):
+            return True
+    return False
 
 
 def _said_anything(output: str) -> bool:
@@ -2581,6 +2740,28 @@ def use_instead(text: str, ruled_out: str) -> str:
             continue
         found = name
     return found
+
+
+#: Parts of file names that are also everyday words of such messages.
+_COMMON_STEMS = frozenset(
+    {"test", "tests", "spec", "index", "main", "init", "file", "files", "code", "change", "this"}
+    | {"that", "data", "utils", "util", "helpers", "helper", "common", "base", "core", "types"}
+    | {"page", "with", "from", "work", "make", "added", "error", "errors", "check", "again"}
+)
+
+
+def _files_meant(text: str, files: Sequence[str]) -> list[str]:
+    """Those of ``files`` whose name the text says in words ("the warehouse change" for
+    ``load/warehouse.py``); ``[]`` if none, or if all of them fit."""
+    words = set(re.findall(r"[a-z]{4,}", text.lower())) - _COMMON_STEMS
+    found = []
+    for rel in files:
+        stem = rel.rsplit("/", 1)[-1].split(".", 1)[0]
+        stem = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", stem)
+        parts = set(re.findall(r"[a-z]{4,}", stem.lower())) - _COMMON_STEMS
+        if parts and parts <= words:
+            found.append(rel)
+    return found if len(found) < len(files) else []
 
 
 def reports_failure(text: str) -> bool:
@@ -2755,6 +2936,31 @@ _TROUBLE = frozenset({COMMAND_FAILURE, RETRY_LOOP})
 _FILE_TROUBLE = frozenset({EDIT_MISS, STALE_EDIT, EDIT_REVERT})
 
 
+#: The human says they changed something themselves.
+_HUMAN_CHANGED_RE = re.compile(
+    r"\b(?:i|we)(?:'ve| have)? (?:just |already |now |also )*(?:fixed|changed|installed|updated"
+    r"|edited|started|restarted|added|removed|reverted|rebased|merged|pushed|pulled|corrected"
+    r"|configured|enabled|set up|reset|migrated|upgraded|downgraded|patched)\b",
+    re.I,
+)
+#: Agent types that only look.
+_READING_AGENTS = frozenset({"explore", "plan", "claude-code-guide", "statusline-setup"})
+_LAUNCHERS = frozenset({"Task", "Agent"})
+#: An MCP tool that edits text or code: ``mcp__serena__replace_symbol_body``.
+_MCP_EDIT_RE = re.compile(
+    r"^mcp__.*__(?=\w*(?:edit|write|replace|insert|create|rename|delete|update|patch|apply|move))"
+    r"(?=\w*(?:file|symbol|content|text|line|regex|code|patch|diff|edit|director|notebook))",
+    re.I,
+)
+
+
+def may_edit(call: Event) -> bool:
+    """Can this call of a tool we know nothing else about have changed files?"""
+    if call.tool in _LAUNCHERS:
+        return call.agent_type.casefold() not in _READING_AGENTS
+    return _MCP_EDIT_RE.search(call.tool) is not None
+
+
 class _Detector:
     def __init__(self, stream: Stream, ctx: DetectContext) -> None:
         self.stream = stream
@@ -2769,7 +2975,8 @@ class _Detector:
         self.nearby: list[int] = []
         #: Calls a hook or a rule refused: the finding, the call, the command key refused.
         self.refused: list[tuple[Finding, _Action, str]] = []
-        self._durations: dict[str, list[tuple[_Action, float]]] = {}
+        self._durations: dict[str, list[float]] = {}
+        self._sorted_durations: dict[str, list[float]] = {}
         #: Red runs taken off the record: (transcript line, seconds the run took, reason)
         self.dropped: list[tuple[int, float, str]] = []
         self.state = _State()
@@ -2878,11 +3085,26 @@ class _Detector:
             return called
         if result.prompted:
             return ended
-        others = [
-            d for a, d in self._durations.get(self._duration_key(action), ()) if a is not action
-        ]
-        bound = max(statistics.median(others) if others else 0.0, UNATTENDED_RUN_SECONDS)
+        usual = self._usual_duration(self._duration_key(action), ended - called)
+        bound = max(usual, UNATTENDED_RUN_SECONDS)
         return max(called, ended - bound)
+
+    def _usual_duration(self, key: str, own: float) -> float:
+        """The median time ``key`` took in its other runs (all but one that took ``own``)."""
+        if key not in self._sorted_durations:
+            self._sorted_durations[key] = sorted(self._durations.get(key, ()))
+        times = self._sorted_durations[key]
+        at = bisect_left(times, own)
+        if at == len(times) or times[at] != own:
+            return statistics.median(times) if times else 0.0
+        left = len(times) - 1
+        if not left:
+            return 0.0
+
+        def other(index: int) -> float:
+            return times[index if index < at else index + 1]
+
+        return other(left // 2) if left % 2 else (other(left // 2 - 1) + other(left // 2)) / 2
 
     @staticmethod
     def _duration_key(action: _Action) -> str:
@@ -2897,6 +3119,8 @@ class _Detector:
         """Extend a failure's interval up to the successful ``action`` that resolved it."""
         if finding.interval is None:
             return
+        if finding.detail.get("timeout"):
+            return  # the longer run that then finished is the work itself, not time lost
         if self.state.emitted_at.get(id(finding)) != self.state.ok_actions:
             # Something else already succeeded in between: the agent had moved on, and
             # the failure cost one round trip, not everything until it came back.
@@ -3093,7 +3317,7 @@ class _Detector:
                 called, ended = _epoch(item.call), _epoch(item.result)
                 if called is not None and ended is not None and not item.result.prompted:
                     key = self._duration_key(item)
-                    self._durations.setdefault(key, []).append((item, ended - called))
+                    self._durations.setdefault(key, []).append(ended - called)
         for item in items:
             try:
                 self._step(item)
@@ -3253,9 +3477,8 @@ class _Detector:
         """Remember optional files that a prompt or a tool's output named."""
         if not text:
             return
-        for match in _FILE_NAME_RE.finditer(text[:MENTION_SCAN_CHARS]):
-            word = match.group(0)
-            if PROBE_FILE_RE.search(word):
+        for word in set(_FILE_NAME_RE.findall(text[:MENTION_SCAN_CHARS])):
+            if len(word) <= MAX_FILE_NAME_CHARS and _is_probe_file(word):
                 self.state.mentioned.add(word.casefold())
 
     def _step(self, item: _Action | Event) -> None:
@@ -3279,6 +3502,8 @@ class _Detector:
         elif item.kind == model.USER_MESSAGE:
             self._mention(item.text)
             if not self.stream.sidechain:
+                if _HUMAN_CHANGED_RE.search(item.text[:CORRECTION_HEAD_CHARS].replace("’", "'")):
+                    self._on_change()  # "I fixed the import, run it again"
                 if not item.synthetic:
                     self._settle_correction()
                     if state.prompts > 0 and state.turn:
@@ -3314,6 +3539,10 @@ class _Detector:
             self._on_shell(action, result)
         elif op == model.OP_OTHER and not result.ok:
             self._on_tool_failure(action, result)
+        elif op == model.OP_OTHER and may_edit(action.call):
+            # a subagent, or an editing tool of an MCP server: nothing that follows ran
+            # "with nothing changed in between"
+            self._on_change()
 
     def _outside(self, action: _Action, result: Event) -> None:
         """Count a call that went wrong outside the scanned directory, and where it was."""
@@ -3674,7 +3903,7 @@ class _Detector:
     def _cd_miss(self, action: _Action, result: Event, name: str) -> None:
         """A `cd` into a directory that is not there: a miss on that path."""
         cmd = action.cmd
-        moved = [s for s in cmd.steps if s.program in ("cd", "pushd") and s.moves] if cmd else []
+        moved = [s for s in cmd.steps if s.program in MOVE_PROGRAMS and s.moves] if cmd else []
         step = next((s for s in moved if s.moves[-1] == name), None)
         if step is None and len(moved) == 1:
             step = moved[0]
@@ -3781,7 +4010,7 @@ class _Detector:
             and call.tool.lower() != "glob"
             and any(
                 _text_matches(pattern, old) and not _text_matches(pattern, new)
-                for old, new in self.state.removed
+                for old, new in self.state.removed[-MAX_PENDING_SEARCHES:]
             )
         ):
             return  # the agent took this text out itself: the search confirms it is gone
@@ -3799,6 +4028,7 @@ class _Detector:
         if HYGIENE_PATTERN_RE.search(pattern):
             finding.detail["hygiene"] = "1"  # finding nothing is what such a search is for
         self.state.probes.append((finding, call, scope))
+        del self.state.probes[:-MAX_PENDING_SEARCHES]
         if wanted:
             self.state.turn_misses.append((finding, wanted))
 
@@ -3983,6 +4213,8 @@ class _Detector:
                 if quoted
                 else output_verdict(result.output, self.ctx.first_party, not ends_looking(line))
             )
+            if verdict is None and not quoted and _environment_failure(result.output):
+                verdict = "red"  # `terraform plan | tail`: "Error: No valid credential sources"
             # `cmd; echo "exit $?"`: the line says how its one command ended
             echoed = echoed_status(action.call.command or "", result.output)
             if echoed:
@@ -4149,6 +4381,7 @@ class _Detector:
                     flags = _added_flags(finding.detail["command"], action.call.command or "")
                     if (
                         flags
+                        and redact(f"{label} {flags}") == f"{label} {flags}"
                         and unchanged
                         and self.ctx.command_key is str
                         and "works_with" not in finding.detail
@@ -4179,6 +4412,11 @@ class _Detector:
                         finding.detail.setdefault("fixed_by_setup", activation)
                         finding.summary += "; it passed with an environment activated first"
                     self._recover(finding, action)
+                elif finding.detail.get("not_found") and wrapper_for(failed_key, key):
+                    # `gradle: command not found`, then `./gradlew`: the project's own
+                    # launcher, and no slip of the keyboard.
+                    finding.detail["works_as"] = wrapper_for(failed_key, key)
+                    self._recover(finding, action)
                 elif finding.detail["variant"] != "ordinary" and is_typo_of(failed_key, key):
                     # `npm run biuld`, then `npm run build`: a slip of the keyboard that
                     # the agent corrected itself. Nothing to document.
@@ -4197,7 +4435,7 @@ class _Detector:
                         state.setup_after[id(finding)] = " && ".join(steps)
                     waiting.append((finding, failed_key, left))
                 elif (
-                    is_replacement(failed_key, key)
+                    does_same_job(failed_key, key)
                     and finding.detail["variant"] != "ordinary"
                     and self._same_place(finding, key, self._directory(located, action.call.cwd))
                 ):
@@ -4214,6 +4452,7 @@ class _Detector:
                     as_typed = " ".join([located.program, *located.args]) if located else ""
                     if (
                         self.ctx.command_key is str
+                        and redact(as_typed) == as_typed
                         and as_typed.startswith(key)
                         and len(as_typed) <= MAX_TYPED_CHARS
                         and _TYPED_RE.fullmatch(as_typed)
@@ -4385,7 +4624,8 @@ class _Detector:
                 ENV_VARIABLE: "an environment variable was not set",
                 ENV_PORT: "the port it needs was already in use",
                 ENV_DISK: "the disk was full",
-                ENV_NETWORK: "a host name could not be resolved",
+                ENV_NETWORK: "the network was not reachable",
+                ENV_LOCK: "a running program held a file it had to replace",
             }[environment[0]]
         pushed = key == "git push" and PUSH_REJECTED_RE.search(result.output) is not None
         if pushed and environment is None and not invocation:
@@ -4427,6 +4667,8 @@ class _Detector:
                 detail["hook_ids"] = "\n".join(dict.fromkeys(hooks[:MAX_QUOTED_HOOKS]))
         if unset and environment is None and not invocation:
             detail["no_upstream"] = "1"
+        if invocation and _NO_AND_AND_RE.search(result.output):
+            detail["no_and_and"] = "1"
         if environment is not None:
             detail["variant"] = "environment"
             detail["environment"] = environment[0]
@@ -4525,7 +4767,7 @@ class _Detector:
         for earlier, earlier_key, _ in state.pending:
             if earlier_key == key and id(earlier) in state.setup_after:
                 state.bound.add(id(earlier))
-        for table in (state.red, state.red_then_ran):
+        for table in (state.red, state.red_then_ran) if state.ran_after else ():
             for earlier in table.get(key, ()):
                 if any(setup for _, setup in state.ran_after.get(id(earlier), ())):
                     state.bound.add(id(earlier))
@@ -4809,7 +5051,7 @@ class _Detector:
                         not promoted
                         and not exact
                         and finding.detail.get("variant") == "ordinary"
-                        and is_replacement(failed_key, actual)
+                        and does_same_job(failed_key, actual)
                         and not is_aggregate_check(actual)
                         and state.changes_at.get(id(finding)) == state.changes
                         # a runner that was itself red in this session is no answer
@@ -4842,6 +5084,9 @@ class _Detector:
                     # failing test out (`pytest tests/test_cart.py` after a red `pytest`)
                     # never gets here: it closed nothing (`_covered`).
                     and line
+                    and plain_rerun(finding.detail.get("command", ""), line)
+                    # the human had a turn in between: what they did, nobody recorded
+                    and state.turn_of.get(id(finding)) == state.turns
                 ):
                     # A test that fails and then passes untouched may be flaky. Whether
                     # it is, only its recurring across sessions can say (engine).
@@ -4869,7 +5114,7 @@ class _Detector:
                 return True
             return False
         if (
-            is_replacement(failed_key, actual)
+            does_same_job(failed_key, actual)
             and not is_aggregate_check(actual)
             and actual not in state.red_seen
         ):
@@ -5241,7 +5486,7 @@ class _Detector:
                     break
                 if key and not alternative and later.result.ok and later.cmd is not None:
                     for step in later.cmd.steps:
-                        if is_replacement(key, step.key):
+                        if does_same_job(key, step.key):
                             alternative = self._label(step.key, step, later.call.cwd)
                             break
             if got_through:
@@ -5399,7 +5644,7 @@ class _Detector:
         if last.result is not None and last.result.error == model.ERR_REJECTED:
             return  # already counted as tool-rejected
         stopped = ""
-        server = cut_short = False
+        server = cut_short = after = False
         targets = self._action_targets(last)
         if not targets:
             if last.call.op in (model.OP_READ, model.OP_EDIT, model.OP_WRITE, model.OP_SHELL):
@@ -5408,11 +5653,12 @@ class _Detector:
         elif targets[0].kind == model.COMMAND:
             # Stopping a running command is about the work in progress, not about the
             # command: the event goes to what the agent had been changing, if anything.
-            what = f"running `{targets[0].key}`"
             stopped = targets[0].key
             line = last.call.command or ""
             # was it still running, or had it finished when the human cut in?
             cut_short = last.result is None or last.result.error == model.ERR_INTERRUPTED
+            what = f"running `{stopped}`"
+            after = not cut_short
             server = cut_short and bool(DEV_SERVER_RE.search(line) or _WATCH_RE.search(line))
             edited: list[str] = []
             for action in reversed(() if server else turn):
@@ -5441,7 +5687,7 @@ class _Detector:
         self._emit(
             USER_INTERRUPT,
             event,
-            f"The user interrupted the agent while it was {what}",
+            f"The user interrupted the agent {'right after' if after else 'while it was'} {what}",
             targets,
             # ... and of a command that was stopped, nothing: how long it had been running
             # is how long the human let it run, not time the agent lost.
@@ -5549,6 +5795,8 @@ class _Detector:
                 matched = ", ".join(f'"{label}"' for label in softened)
                 self.state.softened = (event, before, matched)
             return
+        # "the warehouse change drops rows": of several files, those the words point to
+        meant = _files_meant(said, edited) if len(edited) > 1 else []
         named: list[str] = []
         for candidate in path_candidates(event.text[:CORRECTION_SCAN_CHARS].split()):
             rel = self.ctx.resolver.resolve(candidate, event.cwd)
@@ -5614,7 +5862,7 @@ class _Detector:
             targets = [Target(model.FILE, rel) for rel in named[:CORRECTION_MAX_FILES]]
             how = "names " + ", ".join(t.key for t in targets)
         elif edited:
-            edited = edited[:CORRECTION_MAX_FILES]
+            edited = (meant or edited)[:CORRECTION_MAX_FILES]
             targets = [Target(model.FILE, rel, 1.0 / len(edited)) for rel in edited]
             how = "after edits to " + ", ".join(edited)
         elif others and not wrong_place:
@@ -5748,7 +5996,7 @@ class _Detector:
                 fallback=fallback,
                 needs_removal=weak_by_name,
                 elsewhere=frozenset(elsewhere - set(touched)),
-                settled=bool(blamed),
+                settled=bool(blamed or (meant and not named)),
                 named=frozenset() if blamed or wrong_place else frozenset(others),
             )
             self.state.rework = _Rework(finding, about)

@@ -44,6 +44,8 @@ AGENTS.md (or CLAUDE.md):
 
 _Not counted: 1 failed run of normal work (the agent fixed the failure, or was only waiting and polled until it passed; ~6s of run time)._
 
+_Human corrections are counted only when plainly worded, in English: the number is a minimum._
+
 ## Files where agents struggle
 
 | # | File | Score | Sessions | Events | Est. time lost | Top signals | Confidence |
@@ -70,6 +72,14 @@ Only friction in the directory itself (searches that found nothing there); `agen
 | # | Directory | Score | Sessions | Events | Est. time lost | Top signals | Confidence |
 |---:|---|---:|---:|---:|---:|---|---|
 | 1 | `src/shopfront` | 29.5 | 2 | 5 | n/a | `search-miss`×5 | medium |
+
+## Where the tokens went
+
+| | transcripts | responses | first context | peak context | tokens | cache reads |
+|---|---:|---:|---:|---:|---:|---:|
+| main session | 5 | 15 | 16k | 44k | 143k | 1.9M |
+
+Responses and first context are medians per transcript (a subagent has its own). The first context is the system prompt, tools, instruction files and task: every later response reads it again. Whole sessions, not friction: it counts in no score.
 
 ## Evidence
 

@@ -32,6 +32,10 @@ WRAPPER_PREFIXES = (
 )
 #: Slash commands start a new human turn but are never read as corrections.
 COMMAND_PREFIXES = ("<command-name>", "<command-message>", "<command-args>")
+#: This tool's own commands and skills: the plugin's three and the installable one.
+_OWN_COMMAND = r"/?agent-friction(?::[\w-]+|-fix)"
+_OWN_COMMAND_RE = re.compile(rf"<command-name>\s*{_OWN_COMMAND}\s*</command-name>")
+_OWN_SKILL_RE = re.compile(rf"{_OWN_COMMAND}\Z")
 
 #: Blocks the harness or an IDE extension puts into user turns. They are removed before a
 #: prompt is read, quoted or attributed: none of it was typed by the human.
@@ -47,7 +51,31 @@ _HARNESS_TAGS = (
 _PEER_RE = re.compile(
     r"<((?:teammate|agent|peer|coordinator)-message)\b[^>]*>.*?(?:</\1>|\Z)", re.S
 )
-_REMINDER_RE = re.compile(rf"<({_HARNESS_TAGS})\b[^>]*>.*?</\1>", re.S)
+_REMINDER_OPEN_RE = re.compile(rf"<({_HARNESS_TAGS})\b[^>]*>")
+
+
+def _without_reminders(text: str) -> str:
+    """``text`` without the blocks the harness put into it. An opening tag with no closing
+    one is left alone; looking for it once per tag name keeps this linear."""
+    if "</" not in text:
+        return text
+    out: list[str] = []
+    at = 0
+    unclosed: set[str] = set()
+    for opening in _REMINDER_OPEN_RE.finditer(text):
+        tag = opening.group(1)
+        if opening.start() < at or tag in unclosed:
+            continue
+        closing = f"</{tag}>"
+        end = text.find(closing, opening.end())
+        if end < 0:
+            unclosed.add(tag)
+            continue
+        out.append(text[at : opening.start()])
+        at = end + len(closing)
+    out.append(text[at:])
+    return "".join(out)
+
 
 _TOOL_OPS = {
     "Read": model.OP_READ,
@@ -120,6 +148,11 @@ def _tool_call(block: dict[str, Any], line: int, base: dict[str, Any]) -> Event 
         op=_TOOL_OPS.get(name, model.OP_OTHER),
         **base,
     )
+    if event.op == model.OP_OTHER:
+        event.agent_type = _str(inp.get("subagent_type")) or ""
+        event.starts_own_run = name == "Skill" and bool(
+            _OWN_SKILL_RE.match(_str(inp.get("skill")) or _str(inp.get("command")) or "")
+        )
     if event.op in (model.OP_READ, model.OP_EDIT, model.OP_WRITE):
         event.path = _str(inp.get("file_path")) or _str(inp.get("notebook_path"))
     if event.op == model.OP_READ:
@@ -233,7 +266,7 @@ def _outcome(text: str, line: int, base: dict[str, Any], call_id: str = "") -> E
 
 
 def _user_text(text: str, line: int, base: dict[str, Any]) -> Event | None:
-    stripped = _REMINDER_RE.sub("", text).strip()
+    stripped = _without_reminders(text).strip()
     from_peer = _PEER_RE.search(stripped) is not None
     stripped = _PEER_RE.sub("", stripped).strip()
     if not stripped:
@@ -244,7 +277,8 @@ def _user_text(text: str, line: int, base: dict[str, Any]) -> Event | None:
     if stripped.startswith(INTERRUPT_PREFIX):
         return Event(kind=model.INTERRUPT, line=line, text=stripped, **base)
     if stripped.startswith(COMMAND_PREFIXES):
-        return Event(kind=model.USER_MESSAGE, line=line, synthetic=True, **base)
+        own = _OWN_COMMAND_RE.search(stripped) is not None
+        return Event(kind=model.USER_MESSAGE, line=line, synthetic=True, starts_own_run=own, **base)
     if stripped.startswith(WRAPPER_PREFIXES) or common.HOOK_FEEDBACK_RE.match(stripped):
         return None
     return Event(kind=model.USER_MESSAGE, line=line, text=stripped, **base)
@@ -415,8 +449,14 @@ _USAGE_FIELDS = (
 )
 
 
+#: More tokens than any response can hold: a damaged transcript, not a count.
+MAX_TOKENS = 10**12
+
+
 def _count(value: object) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    if not isinstance(value, int) or isinstance(value, bool):
+        return 0
+    return value if 0 < value < MAX_TOKENS else 0
 
 
 def _record_usage(

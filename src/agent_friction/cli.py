@@ -1,17 +1,22 @@
 """Command-line interface.
 
 Exit codes: 0 success, 1 runtime error (for example no transcripts found),
-2 usage error, 3 a ``--fail-on`` / ``--fail-on-regression`` gate tripped.
+2 usage error, 3 a ``--fail-on`` / ``--fail-on-regression`` gate tripped,
+or ``check`` found statements to correct.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
+import io
 import json
 import os
 import re
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, NoReturn, TextIO
@@ -38,6 +43,8 @@ from agent_friction.report._common import (
 from agent_friction.report.terminal import render_detail, render_dir_detail
 
 EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_GATE = 0, 1, 2, 3
+#: A scan that takes longer than this says on a terminal how far it is.
+PROGRESS_AFTER_SECONDS = 1.0
 
 
 class UsageError(AgentFrictionError):
@@ -197,10 +204,10 @@ def _since(value: str) -> datetime:
     if not value.strip().lower().endswith(".json"):
         return parse_when(value)
     try:
-        saved = json.loads(Path(value).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise argparse.ArgumentTypeError(f"can't read the saved scan {value!r}: {exc}") from None
-    last = _event_span(saved)[1] if isinstance(saved, dict) else None
+        saved = _load_json(Path(value))
+    except AgentFrictionError as exc:
+        raise argparse.ArgumentTypeError(f"can't read the saved scan: {exc}") from None
+    last = _event_span(saved)[1]
     if last is None:
         raise argparse.ArgumentTypeError(
             f"{value!r} is not a saved scan with events (`agent-friction scan -f json`)"
@@ -512,6 +519,22 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("-o", "--output", type=Path, help="write to FILE instead of stdout")
     _add_input_options(show)
 
+    check = sub.add_parser(
+        "check",
+        allow_abbrev=False,
+        help="check the quotes, counts and references of a written diagnosis against its scan",
+    )
+    check.add_argument("diagnosis", type=Path, help="the diagnosis, a Markdown file")
+    check.add_argument(
+        "--from",
+        dest="from_json",
+        type=Path,
+        required=True,
+        metavar="JSON",
+        help="the saved `scan -f json` result it was written from",
+    )
+    check.add_argument("--repo", type=Path, help=_REPO_HELP)
+
     cmp_ = sub.add_parser(
         "compare", allow_abbrev=False, help="compare two saved scans: did friction go down?"
     )
@@ -618,6 +641,28 @@ def _is_shallow(repo: Path) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() == "true"
 
 
+def _progress(err: TextIO | None) -> Callable[[str, int, int], None] | None:
+    """A line on a terminal that says how far a long scan is; nothing in a pipe or a log."""
+    if err is None or not err.isatty():
+        return None
+    started = last = time.monotonic()
+
+    def show(stage: str, done: int, total: int) -> None:
+        nonlocal last
+        now = time.monotonic()
+        if done >= total:
+            if last > started:
+                err.write("\r\x1b[K")
+                err.flush()
+            return
+        if now - started >= PROGRESS_AFTER_SECONDS and now - last >= 0.2:
+            last = now
+            err.write(f"\r\x1b[Kagent-friction: {stage} {done} of {total}")
+            err.flush()
+
+    return show
+
+
 def _analyze(args: argparse.Namespace, repo: Path, err: TextIO | None = None) -> dict[str, Any]:
     from agent_friction.engine import AnalyzeOptions, NoTranscriptsError, analyze
     from agent_friction.gitsignals import DEFAULT_AGENT_PATTERNS
@@ -649,6 +694,7 @@ def _analyze(args: argparse.Namespace, repo: Path, err: TextIO | None = None) ->
         # Every hotspot goes into the result: JSON, HTML, compare and show need the whole
         # list; --top only trims the terminal and Markdown views.
         max_hotspots=None,
+        progress=_progress(err),
     )
     try:
         result = analyze(options)
@@ -678,6 +724,23 @@ def _analyze(args: argparse.Namespace, repo: Path, err: TextIO | None = None) ->
     if int(result.get("totals", {}).get("sessions", 0)) == 0 and not args.allow_empty:
         from agent_friction.engine import session_directories
 
+        kinds = [str(s.get("kind")) for s in result.get("sources", [])]
+        unreadable = kinds.count("unreadable")
+        if err is not None:
+            _warn_unreadable(result, err)
+        if unreadable and all(kind in ("unreadable", "git") for kind in kinds):
+            raise AgentFrictionError(
+                f"none of the {plural(unreadable, 'transcript')} found could be read, so there "
+                "is nothing to analyse. Check that this user may read them. "
+                "Pass --allow-empty to produce an empty report anyway."
+            )
+        own = int(result.get("totals", {}).get("own_runs_excluded", 0) or 0)
+        if own:
+            raise AgentFrictionError(
+                f"the only sessions found are {plural(own, 'run')} of agent-friction itself, which "
+                "are not counted: there is no other agent work here to analyse yet. "
+                "Pass --allow-empty to produce an empty report anyway."
+            )
         window = " in the selected time window" if (args.since or args.until) else ""
         where = ""
         try:
@@ -706,8 +769,17 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _no_constant(name: str) -> float:
+    raise ValueError(name)  # NaN and Infinity are not JSON, and no scan writes them
+
+
 def _row_problem(data: dict[str, Any]) -> str | None:
     """The first field compare and show rely on that is missing or has the wrong type."""
+    settings = data.get("settings")
+    if settings is not None and not isinstance(settings, dict):
+        return "settings is not an object"
+    if settings and not isinstance(settings.get("inputs") or {}, dict):
+        return "settings.inputs is not an object"
     for key in ("hotspots", "commands", "directories"):
         rows = data.get(key)
         if rows is None and key == "directories":
@@ -757,7 +829,7 @@ def _load_json(path: Path) -> dict[str, Any]:
     # PowerShell 5's `>` writes UTF-16; accept it rather than failing on the BOM.
     encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
     try:
-        data = json.loads(raw.decode(encoding))
+        data = json.loads(raw.decode(encoding), parse_constant=_no_constant)
     except UnicodeDecodeError:
         raise AgentFrictionError(
             f"{path}: not UTF-8 or UTF-16 text; write it with `scan -f json -o FILE`"
@@ -766,6 +838,8 @@ def _load_json(path: Path) -> dict[str, Any]:
         raise AgentFrictionError(f"{path}: not valid JSON ({exc})") from None
     except RecursionError:
         raise AgentFrictionError(f"{path}: not valid JSON (nested too deeply)") from None
+    except ValueError:  # NaN, Infinity or an integer of thousands of digits
+        raise AgentFrictionError(f"{path}: not a valid scan: a number is out of range") from None
     if not isinstance(data, dict) or "schema_version" not in data:
         raise AgentFrictionError(
             f"{path}: not an agent-friction result (make one with `scan -f json`)"
@@ -790,14 +864,32 @@ def _load_json(path: Path) -> dict[str, Any]:
     return data
 
 
-def _write(text: str, output: Path | None, stdout: TextIO) -> None:
+def _discard(stream: TextIO) -> None:
+    """Send what is still buffered in ``stream`` to nowhere, so that closing it is quiet."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        fd = stream.fileno()
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, fd)
+        finally:
+            os.close(null)
+
+
+def _write(text: str, output: Path | None, stdout: TextIO | None) -> None:
     if output is None:
+        if stdout is None:  # started with standard output closed (`>&-`)
+            raise AgentFrictionError("cannot write the report: standard output is closed")
         try:
             stdout.write(text)
             stdout.flush()
-        except BrokenPipeError:
-            raise
-        except OSError as exc:  # e.g. a full disk behind a redirect
+        except OSError as exc:
+            _discard(stdout)
+            # Windows reports a closed pipe as EINVAL
+            if isinstance(exc, BrokenPipeError) or (os.name == "nt" and exc.errno == errno.EINVAL):
+                # The reader stopped early (`| head`): it has what it wanted. The caller goes
+                # on, so that a gate (--fail-on) still decides the exit code.
+                return
+            # e.g. a full disk behind a redirect
             raise AgentFrictionError(f"cannot write the report: {exc.strerror or exc}") from None
         return
     if not output.parent.is_dir():
@@ -905,7 +997,7 @@ def skill_text() -> str:
 def _cmd_install_skill(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
     text = skill_text()
     if args.print:
-        stdout.write(text)
+        _write(text, None, stdout)
         return EXIT_OK
     base = args.project if args.project is not None else Path.home()
     if args.project is not None and not args.project.is_dir():
@@ -1066,7 +1158,9 @@ def _cmd_show(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
 
 def _event_span(result: dict[str, Any]) -> tuple[datetime | None, datetime | None]:
     """The first and last event a scan saw, from its ``window``."""
-    window = result.get("window") or {}
+    window = result.get("window")
+    if not isinstance(window, dict):
+        return None, None
 
     def when(*keys: str) -> datetime | None:
         for key in keys:
@@ -1101,6 +1195,38 @@ def _check_windows(before: dict[str, Any], after: dict[str, Any]) -> None:
             f"both sides. Re-run the later scan with --since {cut} (or both with a shared "
             "--until/--since date), or pass --allow-overlap."
         )
+
+
+def _cmd_check(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
+    from agent_friction.diagnosis import check_diagnosis
+    from agent_friction.redact import strip_controls
+
+    result = _load_json(args.from_json)
+    if "conversation" not in result:
+        raise AgentFrictionError(
+            f"{args.from_json} has no transcript text to check quotes against (it was made with "
+            "--no-excerpts or by an older version)"
+        )
+    try:
+        text = args.diagnosis.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError as exc:
+        raise AgentFrictionError(f"{args.diagnosis}: cannot read ({exc.strerror})") from None
+    problems, cited = check_diagnosis(text, result, args.repo, args.from_json)
+    out = []
+    if problems:
+        out += [f"{plural(len(problems), 'statement')} to correct in {args.diagnosis}:"]
+        out += [f"- {problem}" for problem in problems]
+    else:
+        out += [
+            f"{args.diagnosis}: nothing wrong found in its quotes, session labels, counts in "
+            "digits, tokens, times and file:line references. The causes, and counts written "
+            "as words, are not checked."
+        ]
+    if cited:
+        out += ["", "The lines it cites (are they the ones meant?):"]
+        out += [f"- {source}" for source in cited]
+    _write(strip_controls("\n".join(out) + "\n"), None, stdout)
+    return EXIT_GATE if problems else EXIT_OK
 
 
 def _cmd_compare(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> int:
@@ -1154,8 +1280,17 @@ def _cmd_compare(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> in
         )
     output = None if args.output is None or str(args.output) == "-" else args.output
     fmt = args.format
+    if output is not None and output.is_dir():
+        stderr.write(f"agent-friction: {output} is a directory; pass a file name\n")
+        return EXIT_USAGE
     if fmt is None and output is not None:
-        fmt = {".md": "markdown", ".json": "json"}.get(output.suffix.lower())
+        fmt = _EXT_FORMAT.get(output.suffix.lower())
+        if fmt in (None, "html"):
+            stderr.write(
+                f"agent-friction: compare can't write {output.name!r}: "
+                "use a .md, .json or .txt extension, or pass --format\n"
+            )
+            return EXIT_USAGE
     if fmt == "json":
         payload = [c.to_dict() for c in changes]
         doc = {
@@ -1177,8 +1312,17 @@ def _cmd_compare(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> in
         text = json.dumps(doc, indent=2, sort_keys=True) + "\n"
     else:
         color = output is None and fmt in (None, "terminal") and _use_color(args.color, stdout)
-        text = render_compare(before, after, changes, markdown=fmt == "markdown", color=color)
+        text = render_compare(
+            before,
+            after,
+            changes,
+            markdown=fmt == "markdown",
+            color=color,
+            width=_term_width(output, stdout),
+        )
     _write(text, output, stdout)
+    if output is not None:
+        stderr.write(f"wrote {fmt or 'terminal'} comparison to {output}\n")
     tripped = [c for c in changes if c.status in ("regressed", "new")]
     if args.fail_on_regression and not low_sample and tripped:
         listed = ", ".join(f"{c.path} ({c.status})" for c in tripped[:5])
@@ -1206,6 +1350,7 @@ def _cmd_sources(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> in
         )
     )
     unreadable = 0
+    lines: list[str] = []
     for entry in report:
         path = entry["path"]
         events = int(entry.get("events", 0))
@@ -1228,7 +1373,8 @@ def _cmd_sources(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> in
             if dupes:
                 parts.append(f"{plural(dupes, 'line')} already read from an earlier file")
             note = f"  ({', '.join(parts + extra)})"
-        stdout.write(f"{path}{note}\n")
+        lines.append(f"{path}{note}\n")
+    _write("".join(lines), None, stdout)
     if unreadable:
         stderr.write(f"agent-friction: {plural(unreadable, 'file')} contained nothing to analyse\n")
     return EXIT_OK
@@ -1237,8 +1383,9 @@ def _cmd_sources(args: argparse.Namespace, stdout: TextIO, stderr: TextIO) -> in
 def main(
     argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, stderr: TextIO | None = None
 ) -> int:
+    # Either is None when the process was started with that descriptor closed.
     out = _utf8_safe(stdout or sys.stdout)
-    err = _utf8_safe(stderr or sys.stderr)
+    err = _utf8_safe(stderr or sys.stderr or io.StringIO())
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
@@ -1259,6 +1406,7 @@ def main(
         "demo": _cmd_demo,
         "install-skill": _cmd_install_skill,
         "show": _cmd_show,
+        "check": _cmd_check,
         "compare": _cmd_compare,
         "sources": _cmd_sources,
     }
@@ -1266,15 +1414,28 @@ def main(
         _undo_msys_aliases(args, err)
         if hasattr(args, "repo"):
             _resolve_repo(args, err)
-        return handlers[args.command](args, out, err)
+        try:
+            return handlers[args.command](args, out, err)
+        except (TypeError, ValueError, LookupError, AttributeError, ArithmeticError) as exc:
+            saved = [
+                str(p)
+                for p in (getattr(args, name, None) for name in ("from_json", "before", "after"))
+                if p is not None
+            ]
+            if not saved:
+                raise
+            # What was rendered is a file somebody may have edited: it is checked for what
+            # matters most on loading, and anything else wrong with it shows up here.
+            raise AgentFrictionError(
+                f"{' or '.join(saved)}: not a valid scan: a field has an unexpected value "
+                f"({type(exc).__name__}: {str(exc)[:200]}). Make it again with `scan -f json`"
+            ) from exc
     except UsageError as exc:
         err.write(f"agent-friction: {exc}\n")
         return EXIT_USAGE
     except AgentFrictionError as exc:
         err.write(f"agent-friction: {exc}\n")
         return EXIT_ERROR
-    except BrokenPipeError:  # e.g. `agent-friction scan | head`
-        return EXIT_OK
     except KeyboardInterrupt:
         err.write("interrupted\n")
         return 130

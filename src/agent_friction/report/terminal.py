@@ -7,6 +7,8 @@ from typing import Any
 
 from agent_friction.report._common import (
     AGENT_TOOL_HEADING,
+    COST_SHAPE_COLUMNS,
+    COST_SHAPE_HEADING,
     LEADS_HEADING,
     PASTE_HEADING,
     PASTE_NOTE,
@@ -14,7 +16,11 @@ from agent_friction.report._common import (
     agent_tool_rules,
     all_items,
     collect_recommendations,
+    corrections_note,
+    corrections_phrase,
     cost_line,
+    cost_shape_note,
+    cost_shape_rows,
     dropped_note,
     events_phrase,
     fmt_lost,
@@ -23,6 +29,7 @@ from agent_friction.report._common import (
     grouped_unattributed,
     headline_lost,
     headline_tokens,
+    in_plugin,
     is_thin,
     paste_deny,
     paste_lines,
@@ -85,6 +92,16 @@ def _utc_label(timestamp: object) -> str:
     return f"{text} UTC" if text else ""
 
 
+def fit(text: str, width: int, indent: str = "") -> list[str]:
+    """``text`` in lines a narrow terminal can show; one line from 100 columns up, where
+    piped and saved reports stand, so that a headline stays one line to search for."""
+    if width >= 100:
+        return [text]
+    return textwrap.wrap(
+        text, width=width, subsequent_indent=indent, break_long_words=False, break_on_hyphens=False
+    )
+
+
 def _lost_phrase(minutes: float) -> str:
     return f"~{fmt_minutes(minutes)} lost" if minutes > 0 else "no time estimate"
 
@@ -130,6 +147,25 @@ def _unattributed_rows(result: dict[str, Any], st: Style, width: int, limit: int
         lines.append(st.dim(f"  … {rest} more in --format json (unattributed)"))
     lines.append("")
     return lines
+
+
+def _cost_shape(result: dict[str, Any], st: Style, width: int) -> list[str]:
+    rows = cost_shape_rows(result)
+    if not rows:
+        return []
+    out = [st.bold(COST_SHAPE_HEADING)]
+    keep = range(1, 7) if width >= 86 else (1, 2, 6)  # as many columns as fit
+    heads = ["", *COST_SHAPE_COLUMNS]
+    name_w = max(12, min(max(len(r[0]) for r in rows), width - 4 - 14 * len(keep)))
+    out.append(st.dim(f"  {'':<{name_w}}" + "".join(f"{heads[i]:>14}" for i in keep)))
+    for row in rows:
+        out.append(
+            f"  {_truncate(row[0], name_w):<{name_w}}" + "".join(f"{row[i]:>14}" for i in keep)
+        )
+    note = textwrap.wrap(cost_shape_note(result), width=max(40, width - 2))
+    out.extend(st.dim(f"  {line}") for line in note)
+    out.append("")
+    return out
 
 
 def _repo_rows(result: dict[str, Any], st: Style, width: int) -> list[str]:
@@ -221,7 +257,10 @@ def _fix_first(result: dict[str, Any], st: Style, width: int) -> list[str]:
     for i, (h, rec) in enumerate(recs, 1):
         thin = st.yellow(" (thin evidence)") if is_thin(rec) else ""
         mark = "-" if leads else f"{i}."
-        out.append(f"  {mark} {st.cyan(str(h.get('path')))}: {rec.get('title', '')}{thin}")
+        path = str(h.get("path"))
+        head, *rest = fit(f"  {mark} {path}: {rec.get('title', '')}", width, "     ")
+        out += [head.replace(path, st.cyan(path), 1), *rest]
+        out[-1] += thin
         detail = " ".join(
             part for part in (str(rec.get("detail", "")).strip(), tool_said(h, rec)) if part
         )
@@ -288,18 +327,17 @@ def render_terminal(
         who = "no agent sessions in this time window" if windowed else "no agent sessions"
         if git_on:
             who = f"git history only, {who}"
-    out.append(
-        st.dim(
-            f"{who}"
-            f" · {plural(_in_repo_calls(totals), 'tool call')}"
-            f" · {events_phrase(totals)}"
-            f" · {headline_lost(totals)}"
-            f" · {plural(int(totals.get('corrections', 0)), 'human correction')}{span}"
-        )
+    headline = (
+        f"{who}"
+        f" · {plural(_in_repo_calls(totals), 'tool call')}"
+        f" · {events_phrase(totals)}"
+        f" · {headline_lost(totals)}"
+        f" · {corrections_phrase(totals)}{span}"
     )
+    out.extend(st.dim(line) for line in fit(headline, width))
     tokens = headline_tokens(result)
     if tokens:
-        out.append(st.dim(f"tokens: {tokens}"))
+        out.extend(st.dim(line) for line in fit(f"tokens: {tokens}", width))
     out.append("")
 
     hotspots = list(result.get("hotspots", []))[:top]
@@ -326,9 +364,10 @@ def render_terminal(
         out.extend(_agent_tool_rows(result, st, width))
         out.extend(_unattributed_rows(result, st, width))
         out.extend(_repo_rows(result, st, width))
-        note = dropped_note(result)
-        if note:
-            out.append(st.dim(note))
+        out.extend(_cost_shape(result, st, width))
+        for note in (dropped_note(result), corrections_note(result)):
+            if note:
+                out.extend(st.dim(line) for line in fit(note, width))
         return "\n".join(out).rstrip("\n") + "\n"
 
     out.extend(_fix_first(result, st, width))
@@ -344,24 +383,30 @@ def render_terminal(
         out.append("")
     directories = list(result.get("directories", []))[:top]
     if directories:
-        out.append(
-            st.bold("Directories where agents search in vain")
-            + st.dim(" (the directory itself; show <dir> rolls up everything inside)")
-        )
+        heading = "Directories where agents search in vain"
+        aside = "(the directory itself; show <dir> rolls up everything inside)"
+        if width >= 100:
+            out.append(st.bold(heading) + st.dim(f" {aside}"))
+        else:
+            out.append(st.bold(heading))
+            out.extend(st.dim(line) for line in fit(aside, width))
         out.extend(_hotspot_rows(directories, st, titles, width, "directory"))
         out.append("")
 
     out.extend(_unattributed_rows(result, st, width))
     out.extend(_repo_rows(result, st, width))
+    out.extend(_cost_shape(result, st, width))
 
-    out.append(
-        st.dim(
-            "● high ◐ medium ○ low confidence · "
-            "drill in: agent-friction show <path> · full map: --format html -o map.html"
-        )
+    legend = (
+        "● high ◐ medium ○ low confidence"
+        if in_plugin()
+        else "● high ◐ medium ○ low confidence · "
+        "drill in: agent-friction show <path> · full map: --format html -o map.html"
     )
-    out.append(
-        st.dim(
+    out.extend(st.dim(line) for line in fit(legend, width))
+    out.extend(
+        st.dim(line)
+        for line in fit(
             (
                 "Per-row time and tokens can overlap (one stall can involve a file and a "
                 "command); n/a means the evidence carries no time estimate; "
@@ -372,30 +417,22 @@ def render_terminal(
                 "Per-row time can overlap (one stall can involve a file and a command); "
                 "n/a means the evidence carries no time estimate; "
                 "the total counts each minute once."
-            )
+            ),
+            width,
         )
     )
-    note = dropped_note(result)
-    if note:
-        out.append(st.dim(note))
+    for note in (dropped_note(result), corrections_note(result)):
+        if note:
+            out.extend(st.dim(line) for line in fit(note, width))
     third = int(totals.get("third_party_events", 0) or 0)
     if third:
-        out.append(
-            st.dim(
-                f"Also left out: {plural(third, 'event')} in dependencies or build output "
-                "(node_modules, .venv, git-ignored directories)."
-            )
+        left = (
+            f"Also left out: {plural(third, 'event')} in dependencies or build output "
+            "(node_modules, .venv, git-ignored directories)."
         )
+        out.extend(st.dim(line) for line in fit(left, width))
     if any(int(h.get("agent_commits", 0)) for h in all_items(result)):
         out.append(st.dim("For git evidence, sess counts the agent commits involved."))
-    skipped = sum(int(s.get("skipped_lines", 0)) for s in result.get("sources", []))
-    if skipped:
-        out.append(
-            st.yellow(
-                f"{plural(skipped, 'transcript line')} could not be parsed and "
-                f"{'was' if skipped == 1 else 'were'} skipped (see sources in --format json)."
-            )
-        )
     return "\n".join(out) + "\n"
 
 

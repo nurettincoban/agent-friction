@@ -432,6 +432,18 @@ available. On a
 machine where most permission denials are for commands run elsewhere, this
 is where they went.
 
+### Runs of agent-friction itself
+
+What a session does under `/agent-friction:scan`, `:fix` or `:compare` (or the installed
+`agent-friction-fix` skill) is reading about friction, not work on the repository.
+Counted, it would add a session to every "3 of 9 sessions" and pass for the later work
+that `compare` waits for. So it is taken out before anything is measured, with the tokens
+it used: from the slash command, or the call by which the agent started the skill, to the
+next human message that is more than a reply ("yes", "apply 1 and 3") or that comes after
+hours of silence. A run the agent started also ends where it edits anything but
+instruction files, since the request may have asked for more. Subagents started in that
+time belong to it. A session with no tool call left is not a session. `totals.own_runs_excluded` counts these runs.
+
 ### Tools that are not files or commands
 
 A failing MCP tool, web fetch or sub-agent call belongs to no file, command
@@ -761,6 +773,34 @@ sessions, including any work they did outside this repository (a session
 started in a parent directory). `sessions` in a tally counts the sessions its
 responses came from.
 
+## Cost shape
+
+`cost_shape` in the JSON, "Where the tokens went" in the reports, describes
+the whole sessions rather than their friction, from the same per-response
+usage. It judges nothing and counts in no score. A **transcript** is one file
+of one agent: a subagent's is counted apart from its parent's.
+
+- **Responses:** model responses in the transcript; the median of a group.
+- **First context:** everything the first response was given (uncached input,
+  cache writes and cache reads): the system prompt, the tools, the
+  instruction files and the task. Every later response reads it again.
+  Left open (`null`, "?") where a time window cut off the beginning.
+- **Peak context:** the largest input of any response in the group.
+- **Tokens and cache reads:** totals, split as above.
+
+Every response reads the conversation so far, so cache reads grow with the
+square of a transcript's length. When transcripts of more than 50 responses
+are some but not all of 3 or more, and hold at least half of all cache reads,
+the report says so with their share.
+
+Main sessions are one group. Subagents are grouped by the `agentType` that
+Claude Code writes beside the transcript (`agent-<id>.meta.json`) and, where
+two or more descriptions of one type start with the same word ("critic 1:
+...", "critic 2: ..."), by that word too. Nothing else of a description is
+kept, and with `--no-excerpts` every subagent is just "subagent". At most 8
+groups are listed; the smallest are added up as "other". `compare` shows the
+averages of both scans side by side, without a verdict.
+
 ## Confidence
 
 | Level | Rule |
@@ -817,7 +857,8 @@ would have refused (calls, sessions, and on which files or commands), so that a 
 that would also refuse ordinary work shows it. Sessions of other agents are counted
 apart: Claude Code settings do not govern them. A `Bash(...)` rule is proposed only
 for a declined command whose stated reason forbids it for good ("never ...", "must
-not ...", "not allowed"; not "don't, I'll do it myself" or "not yet"), for the step
+not ...", "not allowed"; not "don't, I'll do it myself", "not yet", "never
+without tests" or "it never returns"), for the step
 of the command line that the hotspot's command starts (`git push --force` of
 `git add . && git push --force`), and only when that step is plain words (no
 quotes, variables or globs). Such a prefix rule stops the command as typed, not
@@ -1105,9 +1146,11 @@ Transcripts contain secrets. The engine therefore:
   suspects the name; it is a pseudonym, not encryption;
 - redacts **before** truncating (default 240 characters), so a secret cannot
   be cut in half and slip through;
-- applies these rules, in order: private-key blocks; AWS access keys; vendor
+- applies these rules, in order: private-key blocks (also the end of one whose
+  beginning a tool cut off); AWS access keys; vendor
   API keys (Anthropic, OpenAI-style `sk-`, GitHub, GitLab, Slack, Google,
-  Stripe, npm, Hugging Face); JWTs; `Authorization:` header values;
+  Stripe, npm, Hugging Face, Shopify, DigitalOcean, PyPI, Telegram and others
+  with a prefix of their own); JWTs; `Authorization:` header values;
   `Bearer`/`Basic` credentials; credentials in URLs (`scheme://user:pass@`);
   `-u user:pass` / `--user`; `--password x` style flags; `password=`,
   `token:`, `api_key=`, `secret=` ... assignments, including URL query
@@ -1124,7 +1167,11 @@ Transcripts contain secrets. The engine therefore:
   names ending in `.internal`, `.local`, `.corp` or `.lan` (`db.internal`,
   `build01.corp`; not `settings.local.json` or `threading.local()`);
   `.netrc` entries (`machine h login u password X`, or a line that is only
-  `password X`); Slack and Discord webhook URLs; `openssl ... -k X` and
+  `password X`); secrets in escaped JSON, in `'password' => 'x'` and
+  `secret_key_base: x` settings and in XML (`<password>x</password>`,
+  `key="ApiKey" value="x"`); the secret argument of `gh secret set --body`,
+  `--from-literal=`, `vault kv put`, `git config ...password`, `ssh-keygen -N`,
+  `sqlplus user/x`, `echo x | sudo -S` and similar; Slack and Discord webhook URLs; `openssl ... -k X` and
   `-pass pass:X` / `-passin` / `-passout`;
   hex strings of 32+ characters, **except** strings of exactly 40 lower-case
   hex digits, which are git commit ids and are kept; bare 40-character

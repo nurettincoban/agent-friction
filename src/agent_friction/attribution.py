@@ -26,6 +26,11 @@ from agent_friction.redact import redact
 
 _DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _MAX_PATH_CHARS = 1024
+_MAX_ABSOLUTE_CHARS = 4096
+_MAX_PATH_DEPTH = 128
+#: Simple commands read of one line; a longer line is data, not something anyone typed.
+_MAX_SEGMENTS = 2000
+_MAX_WRAPPERS = 50
 #: A Windows drive as Git Bash (``/c/Users``), WSL (``/mnt/c/Users``) and Cygwin
 #: (``/cygdrive/c/Users``) spell it.
 _UNIX_DRIVE_RE = re.compile(r"^/(?:mnt/|cygdrive/)?([A-Za-z])(?=/|$)")
@@ -112,7 +117,11 @@ class PathResolver:
             drive = _UNIX_DRIVE_RE.match(path)
             if drive is not None:
                 path = f"{drive.group(1).upper()}:/{path[drive.end() :].lstrip('/')}"
-        return posixpath.normpath(path)
+        path = posixpath.normpath(path)
+        # No file system holds such a path: a damaged or hostile line, not a place.
+        if len(path) > _MAX_ABSOLUTE_CHARS or path.count("/") > _MAX_PATH_DEPTH:
+            return None
+        return path
 
     def _relative(self, absolute: str) -> str | None:
         for root in self.roots:
@@ -249,7 +258,10 @@ class PathResolver:
 
 #: Commands that only prepare the environment; never what a command line is "about".
 SETUP_PROGRAMS = frozenset(
-    {"cd", "export", "source", ".", "set", "pushd", "popd", "unset", "true", ":", "echo"}
+    {"Set-Location", "Push-Location", "Pop-Location", "Set-Variable", "Import-Module"}
+    | {"Write-Host", "Write-Output", "Write-Error", "Write-Warning", "Write-Verbose"}
+    | {"Set-StrictMode", "Set-ExecutionPolicy", "Start-Transcript", "Stop-Transcript"}
+    | {"cd", "export", "source", ".", "set", "pushd", "popd", "unset", "true", ":", "echo"}
     | {"exit", "return", "break", "continue", "shift", "local", "read", "printf", "wait"}
 )
 #: Prefixes stripped in front of the real program.
@@ -291,7 +303,7 @@ SUBCOMMAND_TOOLS = frozenset(
     {"git", "npm", "pnpm", "yarn", "bun", "npx", "uv", "uvx", "cargo", "go", "make", "docker"}
     | {"ruff"}
     | {"podman", "kubectl", "helm", "poetry", "pip", "pip3", "pipx", "pipenv", "pdm", "hatch"}
-    | {"rye", "gh", "glab", "dotnet", "gradle", "gradlew", "mvn", "bazel", "rake"}
+    | {"rye", "gh", "glab", "dotnet", "gradle", "gradlew", "mvn", "mvnw", "bazel", "rake"}
     | {"bundle", "composer", "terraform", "nx", "turbo", "just", "task", "invoke", "deno"}
     | {"brew", "apt", "apt-get", "conda", "mamba", "rustup", "swift", "flutter", "dart", "mix"}
     | {"lerna", "alembic", "flask", "rails", "django-admin", "wrangler", "vercel", "supabase"}
@@ -323,6 +335,8 @@ CONTINUING_SUBCOMMANDS: dict[str, frozenset[str]] = {
     "glab": frozenset({"mr", "issue", "repo", "ci"}),
     "git": frozenset({"stash", "remote", "worktree", "submodule"}),
 }
+_GRADLE_VALUES = frozenset({"-p", "--project-dir", "-b", "--build-file", "-c", "-I", "-g", "-x"})
+_MAVEN_VALUES = frozenset({"-f", "--file", "-pl", "--projects", "-s", "--settings", "-P", "-T"})
 #: Options of subcommand tools that take a value, skipped together with it
 #: (``git -C /repo commit`` is ``git commit``). ``*`` applies to every tool.
 VALUE_OPTIONS: dict[str, frozenset[str]] = {
@@ -347,9 +361,10 @@ VALUE_OPTIONS: dict[str, frozenset[str]] = {
     "nox": frozenset({"-s", "--session", "-f", "--noxfile", "-p", "--python"}),
     "bundle": frozenset({"--gemfile"}),
     "bazel": frozenset({"--output_base", "--bazelrc"}),
-    "gradle": frozenset({"-p", "--project-dir", "-b", "--build-file", "-c", "-I", "-g"}),
-    "gradlew": frozenset({"-p", "--project-dir", "-b", "--build-file", "-c", "-I", "-g"}),
-    "mvn": frozenset({"-f", "--file", "-pl", "--projects", "-s", "--settings", "-P", "-T"}),
+    "gradle": _GRADLE_VALUES,
+    "gradlew": _GRADLE_VALUES,
+    "mvn": _MAVEN_VALUES,
+    "mvnw": _MAVEN_VALUES,
     "dotnet": frozenset({"--project", "-p", "-c", "--configuration", "-f", "--framework"}),
     "docker": frozenset({"--context", "-H", "--host", "-c", "-l", "--log-level", "--config"})
     | {"--project-name", "--project-directory", "--env-file", "--profile", "--file"},
@@ -372,6 +387,15 @@ INSPECTION_PROGRAMS = frozenset(
     | {"sed", "sort", "uniq", "cut", "tr", "less", "more", "printf", "date", "env", "printenv"}
     | {"hash", "pgrep", "pidof", "nc", "ss", "netstat", "whoami", "id", "uname", "hostname"}
     | {"ag", "ack", "fd", "fdfind", "pg_isready", "ping", "dig", "nslookup", "host"}
+    # PowerShell: `npm test | Select-Object -Last 20` is `npm test`, as with `| tail -20`
+    | {"Get-ChildItem", "Get-Content", "Get-Item", "Get-ItemProperty", "Get-Location"}
+    | {"Get-Command", "Get-Process", "Get-Date", "Get-FileHash", "Get-Member", "Get-Variable"}
+    | {"Get-NetTCPConnection", "Get-Job", "Get-Service", "Test-Path", "Test-Connection"}
+    | {"Resolve-Path", "Split-Path", "Join-Path", "Start-Sleep", "Compare-Object"}
+    | {"Where-Object", "ForEach-Object", "Group-Object", "ConvertFrom-Json", "ConvertTo-Json"}
+    | {"ConvertFrom-Csv", "ConvertTo-Csv", "Select-String", "Select-Object", "Sort-Object"}
+    | {"Measure-Object", "Out-String", "Out-Host", "Out-Null", "Out-File", "Tee-Object"}
+    | {"Format-Table", "Format-List", "Format-Wide"}
 )
 #: Read-only subcommands of otherwise significant programs.
 INSPECTION_KEYS = frozenset(
@@ -392,18 +416,39 @@ INSPECTION_KEYS = frozenset(
 _NOT_INSPECTION_FLAGS = ("-i", "--in-place")
 _IN_PLACE_EDITORS = frozenset({"sed", "awk", "sort"})
 #: Filters whose exit status 1 means "nothing matched / differs", not "failed".
-MATCH_FILTERS = frozenset({"grep", "egrep", "fgrep", "rg", "diff", "cmp", "test", "[", "[["})
+MATCH_FILTERS = frozenset(
+    {"grep", "egrep", "fgrep", "rg", "diff", "cmp", "test", "[", "[[", "Select-String"}
+)
 #: Programs that only trim or count another command's output at the end of a pipeline.
 OUTPUT_TRIMMERS = frozenset(
     {"head", "tail", "wc", "sort", "uniq", "less", "more", "cut", "tr", "column", "nl"}
+    | {"Select-Object", "Sort-Object", "Measure-Object", "Where-Object", "ForEach-Object"}
+    | {"Out-String", "Out-Host", "Out-Null", "Out-File", "Tee-Object"}
+    | {"Format-Table", "Format-List", "Format-Wide"}
 )
 #: Filesystem housekeeping: rarely the reason a chain of commands failed.
 HOUSEKEEPING_PROGRAMS = frozenset(
     {"mkdir", "touch", "rm", "rmdir", "cp", "mv", "chmod", "chown", "ln", "tee"}
+    | {"New-Item", "Remove-Item", "Copy-Item", "Move-Item", "Rename-Item"}
+    | {"Set-Content", "Add-Content", "Clear-Content", "Stop-Process"}
+)
+#: PowerShell's names, by their case-folded form.
+_CMDLETS = {
+    name.casefold(): name
+    for name in SETUP_PROGRAMS | INSPECTION_PROGRAMS | HOUSEKEEPING_PROGRAMS
+    if "-" in name and name[0].isupper()
+}
+_CMDLET_VERBS = frozenset(
+    {"add", "clear", "compare", "convert", "convertfrom", "convertto", "copy", "enter", "exit"}
+    | {"expand", "export", "find", "foreach", "format", "get", "group", "import", "install"}
+    | {"invoke", "join", "measure", "move", "new", "out", "pop", "push", "read", "register"}
+    | {"remove", "rename", "resolve", "restart", "save", "select", "send", "set", "sort"}
+    | {"split", "start", "stop", "tee", "test", "update", "wait", "where", "write"}
 )
 #: Steps a human is most likely objecting to when declining a command line.
 DESTRUCTIVE_PROGRAMS = frozenset(
     {"rm", "rmdir", "mv", "dd", "truncate", "shred", "chmod", "chown", "kill", "pkill", "mkfs"}
+    | {"Remove-Item", "Move-Item", "Clear-Content", "Stop-Process"}
 )
 DESTRUCTIVE_KEYS = frozenset(
     {"git push", "git reset", "git clean", "git checkout", "git restore", "git rebase"}
@@ -419,6 +464,10 @@ _SUBCOMMAND_RE = re.compile(r"^[a-z][a-z0-9:_-]*$")
 #: Tools whose first argument is a target the project defines, and how such a name looks.
 TARGET_TOOLS = frozenset({"make", "gmake", "just", "task", "rake", "nox", "tox", "invoke"})
 _TARGET_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9:_.-]*$")
+#: Build tools whose tasks are camelCase names, perhaps in a subproject: ``spotlessCheck``,
+#: ``:app:integrationTest``.
+_TASK_TOOLS = frozenset({"gradle", "gradlew"})
+_TASK_RE = re.compile(r"^:?[a-z][A-Za-z0-9_-]*(?::[a-z][A-Za-z0-9_-]*)*$")
 _NUMERIC_RE = re.compile(r"^[-+]?[\d.,:]+[a-z%]{0,2}$", re.I)
 # ``py`` is the Windows launcher: `py -m pytest` is `python -m pytest`
 _PYTHON_RE = re.compile(r"^(?:(?:python|pypy)[\d.]*|py)$")
@@ -515,21 +564,48 @@ _ARMOR_RE = re.compile(r"-----BEGIN [^-\n]*-----.*?(?:-----END [^-\n]*-----|\Z)"
 #: at a time, which is quadratic: 400 KB takes ten seconds. It is cut out beforehand.
 MAX_WORD_CHARS = 65536
 _N = f"{{{MAX_WORD_CHARS},}}"  # the quantifier "{65536,}"
-_LONG_WORD_RES = (
-    (re.compile(r"'[^']" + _N + "'"), "'LONG-DATA'"),
-    (re.compile(r'"(?:[^"\\]|\\.)' + _N + '"', re.S), '"LONG-DATA"'),
-    (re.compile(r"[^\s'\"]" + _N), "LONG-DATA"),
+_LONG_SINGLE_RE = re.compile(r"'[^']" + _N + "'")
+_LONG_BARE_RE = re.compile(r"[^\s'\"]" + _N)
+_LONG_OPEN_SINGLE_RE = re.compile(r"'[^']" + _N + r"\Z")
+#: What follows an opening double quote, up to where it closes or the text ends. Written
+#: without a choice at every character, which is several times slower on a megabyte.
+_DOUBLE_QUOTED_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*', re.S)
+
+
+def _cut_long_double(text: str, closed: bool) -> str:
+    """Replace the long double-quoted strings that close (or the one that never does)."""
+    out: list[str] = []
+    done = 0
+    start = text.find('"')
+    while start != -1:
+        found = _DOUBLE_QUOTED_RE.match(text, start)
+        assert found is not None  # it starts at a quote
+        end = found.end()
+        closes = text[end : end + 1] == '"'
+        if end - start > MAX_WORD_CHARS and (closes if closed else end == len(text)):
+            out += [text[done:start], '"LONG-DATA"']
+            done = end + 1 if closes else end
+            start = text.find('"', done)
+        else:
+            # Its closing quote may be the opening one of the next. The quotes before that
+            # are all escaped, and a match from any of them would end at the same place.
+            start = text.find('"', end)
+    return "".join([*out, text[done:]])
+
+
+def _cut_long_words(text: str) -> str:
+    text = _LONG_SINGLE_RE.sub("'LONG-DATA'", text)
+    text = _cut_long_double(text, closed=True)
+    text = _LONG_BARE_RE.sub("LONG-DATA", text)
     # ... and a quote that opens and never closes
-    (re.compile(r"'[^']" + _N + r"\Z"), "'LONG-DATA'"),
-    (re.compile(r'"(?:[^"\\]|\\.)' + _N + r"\Z", re.S), '"LONG-DATA"'),
-)
+    text = _LONG_OPEN_SINGLE_RE.sub("'LONG-DATA'", text)
+    return _cut_long_double(text, closed=False)
 
 
 def _tokenize(command: str) -> list[str]:
     text = _ARMOR_RE.sub("ARMORED-DATA", _strip_heredocs(command))
     if len(text) > MAX_WORD_CHARS:
-        for pattern, stand_in in _LONG_WORD_RES:
-            text = pattern.sub(stand_in, text)
+        text = _cut_long_words(text)
     lines = text.replace("\\\n", " ")
     lexer = shlex.shlex(lines.replace("\n", " ; "), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
@@ -603,11 +679,27 @@ def _segments(tokens: Sequence[str]) -> list[_Segment]:
     return segments
 
 
+_PS_VARIABLE_RE = re.compile(r"\$(?:env:)?\w+(?:=.*)?$|\$\?$", re.S | re.I)
+#: Variables that hold how the last command went or the item in hand; never a command.
+_PS_STATUS = frozenset({"$lastexitcode", "$?", "$_"})
+
+
 def _strip_prefixes(words: Sequence[str]) -> list[str]:
     """Drop shell keywords, ``VAR=value`` assignments and wrappers in front of a command."""
     out = list(words)
-    while out:
+    for _ in range(_MAX_WRAPPERS):
+        if not out:
+            break
         head = out[0]
+        if head[:1] == "$" and _PS_VARIABLE_RE.match(head):
+            # PowerShell: `$env:CI='1'; npm test`, `$out = npm test`, `if ($LASTEXITCODE ...)`
+            if "=" in head or head.casefold() in _PS_STATUS:
+                return []
+            if out[1:2] == ["="]:
+                out = out[2:]
+                if len(out) < 2 or not re.match(r"[A-Za-z.&]", out[0]) or out[1][:1] in "+*/%=":
+                    return []  # a value, not a command
+                continue
         if head in _KEYWORD_ONLY:
             return []
         if head in _KEYWORD_PREFIXES or _ENV_ASSIGN_RE.match(head):
@@ -780,11 +872,22 @@ def _strip_wrapper(wrapper: str, rest: list[str]) -> list[str]:
 _WINDOWS_SUFFIX_RE = re.compile(r"(?<=[^/.])\.(?:cmd|exe|bat)$", re.I)
 
 
+#: ``Select-Object``: a PowerShell command. None is a program a POSIX shell could find.
+_CMDLET_RE = re.compile(r"[A-Za-z]+-[A-Z][A-Za-z]+")
+
+
+def is_cmdlet(name: str) -> bool:
+    """Is ``name`` a PowerShell cmdlet by its shape (``Verb-Noun``) or by a known name?"""
+    return name.casefold() in _CMDLETS or bool(
+        _CMDLET_RE.fullmatch(name) and name.split("-")[0].casefold() in _CMDLET_VERBS
+    )
+
+
 def _program_name(word: str) -> str:
     """Basename for absolute/vendored executables, cleaned relative path for repo scripts."""
     word = _WINDOWS_SUFFIX_RE.sub("", to_posix(word))
     if "/" not in word:
-        return word
+        return _CMDLETS.get(word.casefold(), word)  # PowerShell ignores case
     parts = [p for p in word.split("/") if p not in ("", ".")]
     if not parts:
         return word
@@ -797,6 +900,9 @@ def _looks_like_script(word: str) -> bool:
     return not word.startswith("-") and ("/" in word or bool(_SCRIPT_RE.search(word)))
 
 
+_SECRET_OPTION_RE = re.compile(r"--?(?:[\w-]+-)?(?:token|password|passwd|secret|api-?key)$", re.I)
+
+
 def _skip_options(tool: str, rest: Sequence[str]) -> list[str]:
     """Drop the options a subcommand tool takes before its subcommand."""
     takes_value = VALUE_OPTIONS["*"] | VALUE_OPTIONS.get(tool, frozenset())
@@ -805,7 +911,9 @@ def _skip_options(tool: str, rest: Sequence[str]) -> list[str]:
         option = out.pop(0)
         if option == "--":
             break
-        if option in takes_value and out and not out[0].startswith("-"):
+        if _SECRET_OPTION_RE.match(option) and out:
+            out.pop(0)  # `make --token abc123 deploy`: the value is no target
+        elif option in takes_value and out and not out[0].startswith("-"):
             # ``-j`` and friends take an optional value: only swallow what looks like one
             if option in ("-j", "--jobs", "-l") and not out[0].isdigit():
                 continue
@@ -976,6 +1084,8 @@ def _raw_key(words: Sequence[str]) -> str:
     parts = [program]
     if rest and base in TARGET_TOOLS and _TARGET_RE.match(rest[0]):
         parts.append(rest[0])  # ``make deploy-ZebraCustomer``: targets are names in any case
+    elif rest and base in _TASK_TOOLS and _TASK_RE.match(rest[0]):
+        parts.append(rest[0])  # ``./gradlew spotlessCheck`` is not ``./gradlew test``
     elif rest and _SUBCOMMAND_RE.match(rest[0]):
         parts.append(rest[0])
         if base == "yarn" and rest[0] == "workspace" and len(rest) > 2:
@@ -1097,23 +1207,39 @@ def _workspace(program: str, args: Sequence[str]) -> str:
 _NOT_A_COMMAND = frozenset("-=+,;:%^*?#@)]}")
 
 
+#: Programs that change the directory the rest of the line runs in.
+MOVE_PROGRAMS = frozenset({"cd", "pushd", "Set-Location", "Push-Location"})
+
+
+def _nested_script(program: str, words: Sequence[str]) -> str:
+    """The script given to ``bash -c '...'`` or ``pwsh -NoProfile -Command "..."``."""
+    if program in SHELLS:
+        return words[2] if len(words) > 2 and words[1] in ("-c", "-lc", "-ic") else ""
+    if program.casefold() in ("powershell", "pwsh"):
+        for i, word in enumerate(words[1:], 1):
+            if word.casefold() in ("-c", "-command"):
+                rest = words[i + 1 :]
+                return " ".join(rest)
+    return ""
+
+
 def _steps(command: str, depth: int = 0, moves: tuple[str, ...] = ()) -> list[Step]:
     steps: list[Step] = []
-    for segment in _segments(_tokenize(command)):
+    for segment in _segments(_tokenize(command))[:_MAX_SEGMENTS]:
         words = _strip_prefixes(segment)
         if not words or words[0][:1] in _NOT_A_COMMAND:
             continue  # `-----END`, `=value`: a line of data, not a command word
+        if words[0][:1] in "\"'" or words[0][-1:] == ":" != words[0] or words[1:2] == ["="]:
+            # `"limiterDb": 1`, `"limiterDb" = 1`: a key in a JSON object or a PowerShell
+            # hashtable. A quote is only left in a word when the line's quotes do not pair up.
+            continue
         program = _program_name(words[0]).rsplit("/", 1)[-1]
-        if program in ("cd", "pushd"):
+        if program in MOVE_PROGRAMS:
             target = next((w for w in words[1:] if not w.startswith("-") or w == "-"), "~")
             moves = (*moves, target)
-        if (
-            program in SHELLS
-            and depth < _MAX_NESTING
-            and len(words) > 2
-            and words[1] in ("-c", "-lc", "-ic")
-        ):
-            nested = _steps(words[2], depth + 1, moves)
+        script = _nested_script(program, words) if depth < _MAX_NESTING else ""
+        if script:
+            nested = _steps(script, depth + 1, moves)
             if nested:
                 steps.extend(nested)
                 continue
@@ -1755,6 +1881,78 @@ def is_replacement(failed: str, other: str) -> bool:
     )
 
 
+#: The project's own launcher for a build tool, or the tool's new name: what to type where
+#: the bare program is not installed.
+_WRAPPED_BY = {
+    "gradle": ("gradlew", "./gradlew"),
+    "mvn": ("mvnw", "./mvnw"),
+    "docker-compose": ("docker compose", "docker compose"),
+    "podman-compose": ("podman compose", "podman compose"),
+}
+
+
+def wrapper_for(failed: str, other: str) -> str:
+    """How to type ``failed``'s program where only ``other`` runs: ``./gradlew`` for
+    ``gradle``, ``docker compose`` for ``docker-compose``; ``""`` if they are no such pair."""
+    program = failed.split()[0] if failed else ""
+    key, typed = _WRAPPED_BY.get(program, ("", ""))
+    return typed if key and (other == key or other.startswith(key + " ")) else ""
+
+
+#: Words of a test command that say which tests: another word is another suite.
+_SUITE_WORDS = {
+    "e2e": "e2e",
+    "playwright": "e2e",
+    "cypress": "e2e",
+    "integration": "integration",
+    "unit": "unit",
+    "smoke": "smoke",
+    "acceptance": "acceptance",
+    "contract": "contract",
+}
+_CHECK_ROLES = frozenset({"lint", "typecheck", "format"})
+
+
+def _suite(key: str) -> frozenset[str]:
+    words = re.split(r"[^a-z0-9]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", key).lower())
+    return frozenset(_SUITE_WORDS[w] for w in words if w in _SUITE_WORDS)
+
+
+def does_same_job(failed: str, other: str) -> bool:
+    """Is ``other`` passing good news about ``failed``, good enough to recommend it?
+
+    Stricter than :func:`is_replacement`, which only asks whether two commands are of
+    one kind. ``go vet`` is no stand-in for a ``make lint`` that lacks its linter, and
+    ``npm test`` none for ``npm run test:e2e``: they check less, and passing says so
+    little that advising them would hide the failure.
+    """
+    if not is_replacement(failed, other):
+        return False
+    was, now = inner_key(failed), inner_key(other)
+    if was == now:
+        return True
+    role = command_role(failed)
+    if role == "test":
+        return _suite(failed) == _suite(other)
+    if role in _CHECK_ROLES:
+        # A checker by name is answered by itself or by a wrapper that runs it
+        # (``make lint``); a wrapper only by another wrapper of the same name.
+        tool, target = _checker(now), _checker(was)
+        return not tool or tool == target
+    return True
+
+
+def _checker(key: str) -> str:
+    """The checking tool a key names (``eslint``, ``vet``); ``""`` for a wrapper's target."""
+    for word in _key_words(key):
+        if word not in _GENERIC_CHECKS and any(word in ROLE_WORDS[r] for r in _CHECK_ROLES):
+            return word
+    return ""
+
+
+_GENERIC_CHECKS = frozenset({"lint", "typecheck", "type-check", "types", "format", "fmt"})
+
+
 # ---- keys without free-form names (include_excerpts=False) -------------------------------
 
 #: Subcommands and target names that say nothing about a particular project.
@@ -1990,6 +2188,11 @@ CODEMOD_PROGRAMS = frozenset(
     | {"2to3", "libcst", "ast-grep", "sg", "semgrep", "rector", "ts-morph", "fastmod", "gofix"}
     | {"unimport", "add-trailing-comma", "docformatter", "yapf", "dprint", "taplo"}
 )
+#: PowerShell cmdlets that write, move or remove the files they are pointed at.
+_WRITING_CMDLETS = frozenset(
+    {"Set-Content", "Add-Content", "Out-File", "Tee-Object", "Clear-Content", "New-Item"}
+    | {"Copy-Item", "Move-Item", "Remove-Item", "Rename-Item"}
+)
 #: File commands that change the tree when pointed at project files.
 _TREE_PROGRAMS = frozenset({"mv", "cp", "rm", "ln", "install", "rsync", "unzip", "tar", "truncate"})
 _GIT_TREE_KEYS = frozenset({"git mv", "git rm", "git clean"})
@@ -2031,6 +2234,12 @@ def is_shell_edit(parsed: ParsedCommand, command: str) -> bool:
         if program in ("sed", "gsed") and any(a == "--in-place" or a[:2] == "-i" for a in args):
             return True
         if program == "perl" and any(re.match(r"^-[a-z0-9]*i", a) for a in args):
+            return True
+        if program in _WRITING_CMDLETS and any(
+            _is_source_target(a) and ("." in a or "/" in a or "\\" in a)
+            for a in args
+            if a[:1] not in ("-", "$")
+        ):
             return True
         if program == "patch" or step.key in _GIT_REWRITES:
             return True
@@ -2101,7 +2310,43 @@ def setup_label(step: Step) -> str:
                 break
     if label.split()[-1] == "up" and {"-d", "--detach"} & set(step.args):
         label += " -d"
-    return label
+    return label + _named_packages(step, label)
+
+
+#: Installers that add the packages named after the verb: which ones is what the step does.
+_PACKAGE_ADDERS = frozenset(
+    {"npm", "pnpm", "yarn", "bun", "pip", "pip3", "uv", "poetry", "pdm", "cargo", "go", "gem"}
+    | {"composer", "brew", "apt", "apt-get", "conda", "mamba", "pipx"}
+)
+_ADD_WORDS = frozenset({"install", "i", "add", "require", "get"})
+_PACKAGE_RE = re.compile(
+    r"^@?[A-Za-z][\w.-]*(?:/[\w.-]+)*(?:\[[\w,-]+\])?(?:[@=<>~^!]+[\w.*^~-]+)?$"
+)
+MAX_NAMED_PACKAGES = 3
+
+
+def _named_packages(step: Step, label: str) -> str:
+    """`` lodash`` for ``npm install lodash``: without the name the advice would be to run
+    a bare ``npm install``, which is another command and did not help."""
+    words = [w.rsplit("/", 1)[-1] for w in label.split()]
+    if not _PACKAGE_ADDERS & set(words) or words[-1] not in _ADD_WORDS:
+        return ""
+    if words[-1] not in step.args:
+        return ""
+    names: list[str] = []
+    skip = False
+    for arg in step.args[step.args.index(words[-1]) + 1 :]:
+        if skip:
+            skip = False
+        elif arg in ("-r", "--requirement", "-c", "--constraint", "-e", "--editable"):
+            return ""  # from a file: `pip install -r requirements.txt`
+        elif arg in ("--prefix", "--filter", "-F", "-w", "--workspace", "-C", "--dir", "--group"):
+            skip = True
+        elif arg[:1] != "-":
+            if not _PACKAGE_RE.match(arg):
+                return ""
+            names.append(arg)
+    return " " + " ".join(names[:MAX_NAMED_PACKAGES]) if names else ""
 
 
 _ENV_FILE_RE = re.compile(r"^\.env(?:\..+)?$|\.local(?:\.\w+)?$")

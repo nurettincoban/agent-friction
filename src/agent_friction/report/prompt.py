@@ -15,7 +15,9 @@ from typing import Any
 from agent_friction.report._common import (
     agent_tool_rules,
     all_items,
+    defused,
     fmt_minutes,
+    in_plugin,
     is_agent_tool,
     is_thin,
     paste_deny,
@@ -67,6 +69,14 @@ once agents have worked here for a while (a week or two):
 """
 
 
+_CLOSING_PLUGIN = """\
+## Afterwards
+
+To see whether the changes helped, run `/agent-friction:compare` once agents have worked
+here for a while (a week or two).
+"""
+
+
 def _fence(text: str) -> str:
     """``text`` in a code fence longer than any run of backticks inside it."""
     longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
@@ -85,7 +95,7 @@ def _cited(item: dict[str, Any], rec: dict[str, Any]) -> list[str]:
         if said in seen:
             continue
         seen.add(said)
-        out.append(f"- {ev.get('summary', '')}")
+        out.append(f"- {defused(str(ev.get('summary', '')))}")
         excerpt = str(ev.get("excerpt") or "").strip()
         if excerpt:
             if len(excerpt) > EXCERPT_CHARS:
@@ -122,13 +132,23 @@ def render_prompt(result: dict[str, Any]) -> str:
     span = ""
     if window.get("start") or window.get("end"):
         span = f", {str(window.get('start') or '…')[:10]} to {str(window.get('end') or '…')[:10]}"
+    sessions = int(totals.get("sessions", 0) or 0)
+    found = (
+        "found where agents lost time, made mistakes or were corrected by a human. Below is "
+        "what it recommends changing, strongest evidence first. Each item says what it rests on."
+        if any(
+            isinstance(rec, dict)
+            for h in all_items(result)
+            for rec in h.get("recommendations") or []
+        )
+        or result.get("recommendations")
+        else "found nothing it recommends changing."
+    )
     out = [
         f"# Reduce agent friction in {repo.get('name', 'this repository')}",
         "",
-        f"agent-friction read {plural(int(totals.get('sessions', 0) or 0), 'agent session')} "
-        f"in this repository{span}, and found where agents lost time, made mistakes or were "
-        "corrected by a human. Below is what it recommends changing, strongest evidence "
-        "first. Each item says what it rests on.",
+        f"agent-friction read {plural(sessions, 'agent session')} "
+        f"in this repository{span}, and {found}",
         "",
         _INSTRUCTIONS,
     ]
@@ -152,7 +172,7 @@ def render_prompt(result: dict[str, Any]) -> str:
             "",
             f"Based on: {_basis(item, rec)}.",
             "",
-            str(rec.get("detail", "")).strip(),
+            defused(str(rec.get("detail", "")).strip()),
             "",
             *([tool_said(item, rec), ""] if tool_said(item, rec) else []),
         ]
@@ -165,7 +185,7 @@ def render_prompt(result: dict[str, Any]) -> str:
             out += [
                 f"## {n}. The whole repository: {rec.get('title', '')}",
                 "",
-                str(rec.get("detail", "")).strip(),
+                defused(str(rec.get("detail", "")).strip()),
                 "",
             ]
     lines = paste_lines(result)
@@ -222,5 +242,5 @@ def render_prompt(result: dict[str, Any]) -> str:
             *([f"- and {len(thin_titles) - 10} more"] if len(thin_titles) > 10 else []),
             "",
         ]
-    out.append(_CLOSING)
+    out.append(_CLOSING_PLUGIN if in_plugin() else _CLOSING)
     return "\n".join(out).rstrip() + "\n"

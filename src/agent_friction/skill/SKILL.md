@@ -26,10 +26,12 @@ The scan files quote transcript text. If `.agent-friction/` is not ignored by gi
 
 If `.agent-friction/` holds a `scan-*.json` from an earlier run, this is a follow-up. Before
 anything else, see whether the earlier fixes helped. `--since` with a saved scan reads only the
-events after it, with the same transcript options it used. As one command:
+events after it, with the same transcript options it used. The scan to measure from is the one
+that `.agent-friction/baseline` names (step 6 writes it when changes are applied), or else the
+newest. As one command:
 
 ```sh
-before=$(ls .agent-friction/scan-*.json 2>/dev/null | sort | tail -n 1) && [ -n "$before" ] && after=.agent-friction/after-$(date -u +%Y-%m-%d-%H%M%S).json && agent-friction scan --since "$before" -f json -o "$after" && agent-friction compare "$before" "$after" --color never
+before=$(cat .agent-friction/baseline 2>/dev/null); [ -f "$before" ] || before=$(ls .agent-friction/scan-*.json 2>/dev/null | sort | tail -n 1); [ -n "$before" ] && after=.agent-friction/after-$(date -u +%Y-%m-%d-%H%M%S).json && agent-friction scan --since "$before" -f json -o "$after" && agent-friction compare "$before" "$after" --color never
 ```
 
 Read the session count on the "after" side of the compare output first. Fewer than 3
@@ -66,6 +68,9 @@ The `-f prompt` output is your task list. Follow its "How to work" rules. In sho
 
 ## 6. Close the loop
 
+If you applied anything, write the path of the scan from step 4, alone, to
+`.agent-friction/baseline`: the next run measures from there.
+
 Summarise what you changed and what you skipped. Tell the user to run this skill again
-after a week or two of agent work: it will measure the sessions since today's scan against
+after a week or two of agent work: it will measure the sessions since that scan against
 it and show whether the friction went down.

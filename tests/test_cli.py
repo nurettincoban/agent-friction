@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -909,6 +912,13 @@ def test_since_a_saved_scan_that_is_missing_or_empty_is_a_usage_error(
     empty = tmp_path / "empty.json"
     empty.write_text('{"window": {}}', encoding="utf-8")
     assert run("scan", *INPUT, "--since", str(empty))[0] == EXIT_USAGE
+    assert "not an agent-friction result" in capsys.readouterr().err
+    empty.write_text(
+        '{"schema_version": 1, "totals": {"sessions": 0}, "hotspots": [], "commands": [], '
+        '"window": {}}',
+        encoding="utf-8",
+    )
+    assert run("scan", *INPUT, "--since", str(empty))[0] == EXIT_USAGE
     assert "not a saved scan with events" in capsys.readouterr().err
     listed = tmp_path / "list.json"
     listed.write_text("[]", encoding="utf-8")
@@ -971,3 +981,98 @@ def test_show_reads_what_a_saved_scan_read(tmp_path: Path) -> None:
     assert "pytest" in out
     assert code == EXIT_OK, err
     assert "as in the saved scan" in err
+
+
+def test_since_reads_a_saved_scan_in_every_encoding_compare_does(tmp_path: Path) -> None:
+    saved = tmp_path / "before.json"
+    assert run("scan", *INPUT, "--until", "2026-11-05", "-o", str(saved))[0] == EXIT_OK
+    text = saved.read_text(encoding="utf-8")
+    for encoding in ("utf-16", "utf-8-sig"):  # what PowerShell's `>` and Out-File write
+        saved.write_text(text, encoding=encoding)
+        code, _, err = run("scan", *INPUT, "--since", str(saved), "--color", "never")
+        assert code == EXIT_OK, err
+    newer = {**json.loads(text), "schema_version": 2}
+    saved.write_text(json.dumps(newer), encoding="utf-8")
+    assert run("scan", *INPUT, "--since", str(saved))[0] == EXIT_USAGE
+
+
+class _ClosedPipe(io.StringIO):
+    def write(self, text: str) -> int:
+        raise BrokenPipeError
+
+
+def test_a_reader_that_stops_early_does_not_open_the_gates(tmp_path: Path) -> None:
+    err = io.StringIO()
+    argv = ["scan", *INPUT, "--fail-on", "50"]
+    assert main(argv, stdout=_ClosedPipe(), stderr=err) == EXIT_GATE
+    assert "at or above 50" in err.getvalue()
+    assert main(["scan", *INPUT], stdout=_ClosedPipe(), stderr=err) == EXIT_OK
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    assert run("scan", *INPUT, "--until", "2026-11-03", "-o", str(before))[0] == EXIT_OK
+    assert run("scan", *INPUT, "--since", "2026-11-03", "-o", str(after))[0] == EXIT_OK
+    argv = ["compare", str(before), str(after), "--fail-on-regression", "--min-sessions", "1"]
+    assert main(argv, stdout=_ClosedPipe(), stderr=err) == run(*argv)[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell redirections")
+def test_closed_and_full_standard_output_end_in_a_message_not_a_traceback() -> None:
+    demo = f'"{sys.executable}" -m agent_friction demo --color never'
+    src = str(Path(__file__).parent.parent / "src")
+    env = {**os.environ, "PYTHONPATH": src}
+
+    def sh(line: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["sh", "-c", line], env=env, capture_output=True, text=True)
+
+    closed = sh(f"{demo} >&-")
+    assert closed.returncode == EXIT_ERROR and "standard output is closed" in closed.stderr
+    if Path("/dev/full").exists():
+        full = sh(f'"{sys.executable}" -m agent_friction install-skill --print >/dev/full')
+        assert full.returncode == EXIT_ERROR and "cannot write the report" in full.stderr
+    piped = sh(f"{demo} -f json | head -c 1")
+    assert "Traceback" not in piped.stderr and "Exception ignored" not in piped.stderr
+
+
+def test_compare_refuses_an_output_name_it_has_no_format_for(tmp_path: Path) -> None:
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    assert run("scan", *INPUT, "--until", "2026-11-05", "-o", str(before))[0] == EXIT_OK
+    assert run("scan", *INPUT, "--since", "2026-11-05", "-o", str(after))[0] == EXIT_OK
+    for name in ("c.html", "c.pdf"):
+        code, _, err = run("compare", str(before), str(after), "-o", str(tmp_path / name))
+        assert code == EXIT_USAGE and name in err and not (tmp_path / name).exists()
+    code, _, err = run("compare", str(before), str(after), "-o", str(tmp_path / "c.md"))
+    assert code == EXIT_OK and "wrote markdown comparison" in err
+
+
+def test_a_narrow_terminal_gets_no_line_wider_than_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    assert run("scan", *INPUT, "--until", "2026-11-05", "-o", str(before))[0] == EXIT_OK
+    assert run("scan", *INPUT, "--since", "2026-11-05", "-o", str(after))[0] == EXIT_OK
+    monkeypatch.setenv("COLUMNS", "60")
+    for argv in (["scan", *INPUT], ["compare", str(before), str(after)]):
+        _, out, _ = run(*argv, "--color", "never")
+        wide = [line for line in out.splitlines() if len(line) > 60]
+        assert not [line for line in wide if len(line.split()) > 3], wide
+
+
+def test_a_repository_has_one_name_through_a_symlink(tmp_path: Path) -> None:
+    from agent_friction.discovery import repo_name
+
+    (tmp_path / "shop").mkdir()
+    try:
+        (tmp_path / "link").symlink_to(tmp_path / "shop", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    assert repo_name(tmp_path / "link") == repo_name(tmp_path / "shop") == "shop"
+
+
+def test_an_empty_scan_claims_nothing_in_the_agent_facing_formats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "none"))
+    argv = ["scan", str(tmp_path), "--no-git", "--allow-empty", "-f"]
+    _, out, _ = run(*argv, "investigate")
+    assert "? to ?" not in out and "no agent session in this scan" in out
+    _, out, _ = run(*argv, "prompt")
+    assert "found nothing it recommends changing" in out and "corrected by a human" not in out

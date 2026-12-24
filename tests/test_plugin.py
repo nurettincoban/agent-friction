@@ -61,7 +61,11 @@ def test_the_three_commands_are_there() -> None:
 
 def test_skills_run_the_bundled_copy_with_valid_arguments(tmp_path: Path) -> None:
     saved = tmp_path / "scan.json"
-    saved.write_text('{"window": {"last_event": "2026-11-01T00:00:00Z"}}', encoding="utf-8")
+    saved.write_text(
+        '{"schema_version": 1, "totals": {"sessions": 1}, "hotspots": [], "commands": [], '
+        '"window": {"last_event": "2026-11-01T00:00:00Z"}}',
+        encoding="utf-8",
+    )
     parser = build_parser()
     seen = 0
     for name, text in _skills().items():

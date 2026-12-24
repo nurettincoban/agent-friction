@@ -6,8 +6,82 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.0] - Unreleased
 
+### Fixed
+
+- `--fail-on` and `--fail-on-regression` decide the exit code also when the reader of a pipe
+  stops early (`| head`); it was 0.
+- PowerShell: `npm test | Select-Object -Last 20` was counted against `Select-Object`; it is
+  `npm test`. Cmdlets, `$env:X=...`, `$LASTEXITCODE` checks and `pwsh -Command` are understood,
+  and a cmdlet typed into Bash gets that advice instead of an unrelated "setup step" (#19).
+- A JSON key in a script whose quotes do not pair up is no longer listed as a command (#19).
+- `--since saved.json` reads and checks the file as `--from` and `compare` do (UTF-16 and BOMs
+  included, unknown schema versions refused).
+- A command the instruction files rule out ("never `pytest`") is reported as ruled out, not as
+  one to document.
+- One name for a repository scanned through a symbolic link; `compare` accepts the pair.
+- `compare -o` refuses an extension it has no format for and says what it wrote.
+- No tracebacks when standard output is closed or full, or a path is not in the locale's encoding.
+- `-f investigate` and `-f prompt` no longer claim things about a scan without sessions, and
+  tell a file that was never there from one that was removed.
+- Narrow terminals: every line wraps. HTML: the map keeps keyboard focus when zooming, and its
+  breadcrumbs work from the keyboard.
+
+- "Looks flaky" is said only when the second run ran the same tests the same way, and nothing
+  could have changed in between: not after `cargo test -p other` or `--deselect`, a subagent, an
+  MCP editing tool, `Set-Content`, or a human message.
+- A weaker check no longer counts as the same job (`go vet` for a `make lint` without its
+  linter, `npm test` for `npm run test:e2e`), so the missing tool is reported instead.
+- `gradle` then `./gradlew`, `mvn` then `./mvnw` and `docker-compose` then `docker compose` are
+  advice to use the latter, not a typing error. `./gradlew` tasks are commands of their own.
+- "Never mind the push" no longer yields a "never run `git push`" line and a deny rule.
+- Setup advice names the packages (`npm install lodash`), so unrelated installs do not add up.
+- `compare` sees a fix when the old command fails in far fewer sessions because agents run the
+  advised one, and does not call a command replaced when it fails under another launcher.
+- `-f investigate` shows a failure hidden by a pipe as a failure, and an interrupt that came
+  after a command had finished is described as such.
+- Privacy: a declined command that contains a secret gives no AGENTS.md line and no deny rule
+  (it was quoted unmasked). More secret shapes, the tail of a cut private key and more spellings
+  of a home directory are masked; characters nobody can see (Unicode tags) are removed.
+- A search pattern from a transcript is never run as a regular expression: one could hang a scan.
+- Text quoted in `-f markdown`, `-f prompt` and `-f investigate` cannot load an image or act as
+  HTML in a viewer.
+- Damaged saved scans, very deep paths and transcripts that may not be read give an error that
+  says so. Lines that could not be read are mentioned in every format.
+- Long sessions with thousands of runs or searches no longer take quadratic time, and a scan
+  that takes a while says on a terminal how far it is.
+- The plugin's own runs are no longer counted as sessions, corrections or friction, in `scan`
+  and in the 3 sessions `compare` waits for (JSON `totals.own_runs_excluded`).
+- `-f investigate` lists up to 400 human turns shared out over all sessions, and says first how
+  many it left out; it dropped all turns of the older sessions. A silent `git push` is "ok (no
+  output)", not "nothing found". Different exceptions are no longer one "Traceback" line.
+- `/agent-friction:compare` and `fix` measure from the scan the last fixes were made from, not
+  from whichever scan is newest; `compare` takes one scan to measure from. `fix` uses a diagnosis
+  only with the scan it was written from, and says when a file it would change is already dirty.
+- Reports printed by the plugin name its slash commands, not a command that is not installed;
+  its launcher also finds `python3.10` to `python3.14`.
+- A "never run X" line and deny rule come only from a reason that forbids X outright: not from
+  "I never asked for this", "that never worked" or "never push without running the tests".
+- A run of the plugin that the agent starts from a longer request ("run agent-friction, then
+  implement refunds") hides neither the request nor the work after it.
+- Redaction leaves more ordinary text alone ("the token is expired", `password: string`,
+  `key=customer_id`, `KEYBOARD_LAYOUT=german`) and catches `curl -uuser:pass` and quoted values
+  (`--password "two words"`).
+- No advice to put a comment into JSON, lockfiles or generated files. A re-run that takes longer
+  after a timeout is not counted as time lost.
+
 ### Added
 
+- `agent-friction check DIAGNOSIS --from scan.json` looks up the quotes, session counts, token
+  figures and `file:line` references of a written diagnosis; the plugin runs it before it reports.
+- Windows: a line refused because Windows PowerShell has no `&&`, and a build that cannot replace
+  a file its own running application holds, get their own advice.
+- Reports say that the number of human corrections is a minimum (plain English wordings only),
+  and "use X, not Y" and "don't ... ever" are recognised.
+- "Where the tokens went": responses, first and peak context, tokens and cache reads of the
+  whole sessions, for main sessions and each kind of subagent, and what share of all cache
+  reads the long ones hold. JSON `cost_shape`; `compare` shows both sides (#19).
+- Scans of subagent transcripts alone say that there are no human messages, instead of
+  "0 human corrections" (JSON `totals.human_messages`).
 - Measured token cost: the model's usage as Claude Code records it in each transcript, summed
   over the turns counted against each file and command (the stretches behind its time lost),
   with cache reads shown apart. JSON `tokens_lost` on every hotspot, command and directory, and

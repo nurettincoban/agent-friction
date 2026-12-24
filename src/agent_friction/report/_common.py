@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from typing import Any
 
+from agent_friction.costshape import LONG_SHARE, MIN_TRANSCRIPTS
 from agent_friction.recommend import THIN_EVIDENCE_EVENTS
 from agent_friction.signals import OUTPUT_SIGNALS
 
@@ -65,6 +67,24 @@ def headline_lost(totals: dict[str, Any]) -> str:
     """The headline's time lost: "no time estimate" when no evidence carried any time."""
     minutes = float(totals.get("est_minutes_lost", 0) or 0)
     return f"~{fmt_minutes(minutes)} lost" if minutes > 0 else "no time estimate"
+
+
+def corrections_phrase(totals: dict[str, Any]) -> str:
+    """ "5 human corrections"; where nobody typed anything (subagents alone), that instead:
+    a 0 would say that nothing had to be corrected."""
+    if totals.get("human_messages") == 0 and int(totals.get("sessions", 0) or 0):
+        return "no human messages, so no corrections to find"
+    return plural(int(totals.get("corrections", 0) or 0), "human correction")
+
+
+def corrections_note(result: dict[str, Any]) -> str | None:
+    """What the correction count leaves out, wherever there was something to count."""
+    if not int(result.get("totals", {}).get("human_messages", 0) or 0):
+        return None
+    return (
+        "Human corrections are counted only when plainly worded, in English: the number is a "
+        "minimum."
+    )
 
 
 def fmt_count(n: int) -> str:
@@ -148,6 +168,62 @@ def headline_tokens(result: dict[str, Any]) -> str:
     window = result.get("window") or {}
     where = "the window" if window.get("since") or window.get("until") else "the whole sessions"
     return f"{_pair(lost)} in the turns counted as lost, of {_pair(total)} in {where}"
+
+
+COST_SHAPE_HEADING = "Where the tokens went"
+#: The columns of the cost-shape table: heading, and the row's text.
+COST_SHAPE_COLUMNS = (
+    "transcripts",
+    "responses",
+    "first context",
+    "peak context",
+    "tokens",
+    "cache reads",
+)
+
+
+def cost_shape_rows(result: dict[str, Any]) -> list[list[str]]:
+    """The cost-shape table (label first), biggest reader of the cache first."""
+    shape = result.get("cost_shape")
+    out: list[list[str]] = []
+    for row in (shape.get("groups") or []) if isinstance(shape, dict) else []:
+        first = row.get("median_first_context")
+        out.append(
+            [
+                str(row.get("label", "")),
+                str(row.get("transcripts", 0)),
+                str(row.get("median_responses", 0)),
+                "?" if first is None else fmt_count(int(first)),
+                fmt_count(int(row.get("peak_context", 0) or 0)),
+                fmt_count(int(row.get("fresh", 0) or 0)),
+                fmt_count(int(row.get("cache_read", 0) or 0)),
+            ]
+        )
+    return out
+
+
+def cost_shape_note(result: dict[str, Any]) -> str:
+    """What the table says in a sentence, and how to read it; "" without usage."""
+    shape = result.get("cost_shape")
+    if not isinstance(shape, dict):
+        return ""
+    said = ""
+    long, reads = shape.get("long") or {}, int(shape.get("cache_read", 0) or 0)
+    count, all_of = int(long.get("transcripts", 0) or 0), int(shape.get("transcripts", 0) or 0)
+    share = int(long.get("cache_read", 0) or 0) / reads if reads else 0.0
+    if all_of >= MIN_TRANSCRIPTS and 0 < count < all_of and share >= LONG_SHARE:
+        said = (
+            f"{count} of {all_of} transcripts took more than "
+            f"{long.get('over_responses')} responses and account for "
+            f"{math.floor(share * 100)}% of all cache reads: every response reads the "
+            "conversation so far again, so shorter sessions, or a subagent for a long "
+            "side job, cost less than their length suggests. "
+        )
+    return said + (
+        "Responses and first context are medians per transcript (a subagent has its own). "
+        "The first context is the system prompt, tools, instruction files and task: every "
+        "later response reads it again. Whole sessions, not friction: it counts in no score."
+    )
 
 
 def fmt_minutes(minutes: float) -> str:
@@ -294,6 +370,12 @@ def thin_count(result: dict[str, Any]) -> int:
     )
 
 
+def in_plugin() -> bool:
+    """Run by the Claude Code plugin's launcher: there is no `agent-friction` on PATH, so a
+    report must not tell anyone to type it."""
+    return os.environ.get("AGENT_FRICTION_PLUGIN") == "1"
+
+
 def thin_note(result: dict[str, Any], shown: list[tuple[dict[str, Any], dict[str, Any]]]) -> str:
     """The line under "What to fix first" about advice left out for thin evidence."""
     if any(is_thin(rec) for _, rec in shown):
@@ -308,7 +390,8 @@ def thin_note(result: dict[str, Any], shown: list[tuple[dict[str, Any], dict[str
     return (
         f"{plural(n, 'more suggestion')} {verb} on fewer than {THIN_EVIDENCE_EVENTS} events "
         f"each and {be} left out here. Each item's own details list them, marked "
-        '"thin evidence" (in the terminal: `agent-friction show <path>`).'
+        '"thin evidence"'
+        + ("." if in_plugin() else " (in the terminal: `agent-friction show <path>`).")
     )
 
 
@@ -421,6 +504,12 @@ def find_dir(result: dict[str, Any], target: str) -> dict[str, Any] | None:
     return walk(tree) if isinstance(tree, dict) else None
 
 
+def defused(text: str) -> str:
+    """Quoted text in a Markdown file meant for an agent: as it was written, except that it
+    loads no image and is no HTML when somebody opens the file in a viewer."""
+    return re.sub(r"<(?=[A-Za-z/!])", r"\\<", re.sub(r"!(?=\[)", r"!\\", text))
+
+
 def dropped_note(result: dict[str, Any]) -> str | None:
     """One line on red runs left out as normal work, so the headline floor is auditable."""
     totals = result.get("totals", {})
@@ -452,6 +541,20 @@ def dropped_note(result: dict[str, Any]) -> str | None:
         parts.append(
             f"{'Also not' if parts else 'Not'} counted: {plural(untimed, 'session')} with no "
             "timestamps, which cannot be placed in this time window."
+        )
+    own = int(totals.get("own_runs_excluded", 0) or 0)
+    if own > 0:
+        parts.append(
+            f"{'Also not' if parts else 'Not'} counted: {plural(own, 'run')} of agent-friction "
+            "itself in these sessions."
+        )
+    sources = [s for s in result.get("sources") or [] if isinstance(s, dict)]
+    skipped = sum(int(s.get("skipped_lines", 0) or 0) for s in sources)
+    if skipped:
+        parts.append(
+            f"{plural(skipped, 'transcript line')} could not be parsed and "
+            f"{'was' if skipped == 1 else 'were'} skipped, so events may be missing (see "
+            "sources in --format json)."
         )
     return " ".join(parts) or None
 

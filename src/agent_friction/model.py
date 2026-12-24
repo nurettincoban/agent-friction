@@ -88,6 +88,8 @@ class Event:
     path: str | None = None
     command: str | None = None
     pattern: str | None = None
+    #: tool_call that launches a subagent: the type asked for ("Explore"), if it says.
+    agent_type: str = ""
     read_range: str = ""
     edits: tuple[tuple[str, str], ...] = ()  # (digest(old), digest(new)) pairs
     #: Those of ``edits`` that only added text (the old text survives inside the new) or
@@ -129,6 +131,8 @@ class Event:
     #: time until the result includes the human's), ``False`` (permission settings let it
     #: through at once) or ``None`` when the transcript does not say.
     prompted: bool | None = None
+    #: The human or the agent started agent-friction itself here (its slash command or skill).
+    starts_own_run: bool = False
 
 
 @dataclass
@@ -147,6 +151,11 @@ class Usage:
     cache_write: int = 0
     cache_read: int = 0
 
+    @property
+    def context(self) -> int:
+        """Everything the model was given for this response."""
+        return self.input + self.cache_write + self.cache_read
+
 
 @dataclass
 class Stream:
@@ -160,6 +169,9 @@ class Stream:
     #: the model's token usage, one entry per response, in transcript order; empty when
     #: the transcript does not record it
     usage: list[Usage] = field(default_factory=list)
+    #: a time window left out the beginning: the first entry of ``usage`` is not the first
+    #: response of the conversation
+    cut_at_start: bool = False
 
     @property
     def key(self) -> str:

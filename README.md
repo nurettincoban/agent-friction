@@ -62,9 +62,9 @@ Then, inside any repository:
 
 | Command | What it does |
 | --- | --- |
-| `/agent-friction:scan` | Maps the friction, then diagnoses it: reads every session and the error output, finds each cause in the repository and writes `.agent-friction/diagnosis.md` with the exact fix. Changes nothing else. |
+| `/agent-friction:scan` | Maps the friction, then diagnoses it: reads what went wrong and what the humans said in every session, finds each cause in the repository and writes `.agent-friction/diagnosis.md` with the exact fix, its quotes and figures checked against the scan. Changes nothing else. |
 | `/agent-friction:fix` | Checks each finding against the repository, proposes the smallest change for each (a line in `AGENTS.md`, a hook, a deny rule) and applies only what you approve. |
-| `/agent-friction:compare` | A week or two later: measures the sessions since that scan against it, so you see what went down. |
+| `/agent-friction:compare` | A week or two later: measures the sessions since the last fixes against the scan before them, so you see what went down. |
 
 The plugin carries its own copy of agent-friction and needs only Python 3.10+. With any other
 agent, `agent-friction scan -f prompt` prints the same fixes as a task to paste into a
@@ -102,7 +102,8 @@ measurement, not the answer.
   by how consistently it recurs across sessions, so one bad afternoon does not top the list
   ([methodology](https://github.com/nurettincoban/agent-friction/blob/main/docs/methodology.md)).
 - **Honest about evidence.** Advice resting on fewer than 5 events is marked "thin evidence" and
-  kept out of "What to fix first". A rule of the agent tool itself (like Claude Code refusing a
+  kept out of "What to fix first", unless something firmer than a count carries it: your own
+  words, a fact checked in the repository, or the same failure in 3 or more sessions. A rule of the agent tool itself (like Claude Code refusing a
   foreground `sleep`) is reported apart and counts in no score: it is not your repository's. It reads your
   `AGENTS.md`, `CLAUDE.md` and settings first, and says when the advice is already written down.
 
@@ -110,7 +111,7 @@ measurement, not the answer.
 
 Everything runs locally: no network calls, and the HTML report loads nothing. Excerpts are
 redacted and truncated. The JSON scan (and so every saved `.agent-friction/scan-*.json`) also
-keeps every message the humans typed, redacted, for the diagnosis. `--no-excerpts` removes all
+keeps the messages the humans typed (up to 400), redacted, for the diagnosis. `--no-excerpts` removes all
 transcript text. Details in
 [docs/usage.md](https://github.com/nurettincoban/agent-friction/blob/main/docs/usage.md#privacy) and [SECURITY.md](https://github.com/nurettincoban/agent-friction/blob/main/SECURITY.md).
 

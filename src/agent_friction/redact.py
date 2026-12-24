@@ -30,11 +30,27 @@ _SECRET_KEY_WORDS = (
     r"|private[_-]?key|credentials?|auth"
 )
 
+#: Words after "password is" or "token:" that say something about a secret, a type or a
+#: setting, and are none themselves.
+_ORDINARY = (
+    r"(?:expired|wrong|missing|invalid|incorrect|correct|valid|required|optional|needed|empty"
+    r"|unset|read|stored|hashed|encrypted|checked|used|sent|string|str|bytes|text|number|integer"
+    r"|boolean|bool|object|none|null|nil|true|false|undefined|unknown|await|this|that|just"
+    r"|never|always|only|not|the|too|now|still|already|also|being|from|with|when)"
+    r"(?![\w@!#$%^&*+/=-]|\.\w)"
+)
+#: ... and values that are code or a path: a call, an index, `$(pwd)`, `./certs/dev.pem`.
+_CODE = (
+    r"(?:\$\(|:[a-z_]\w*(?=[\s\[]|$)|\.{1,2}/[\w./-]*\.[a-z]+\b"
+    r"|[A-Za-z_][A-Za-z_.]*(?:\([^\s(]*\)|\[[\"'][^\s]*)(?=[\s,;)\]]|$))"
+)
+
 _RULES: tuple[_Rule, ...] = (
     (
         "private-key",
         re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
+            r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?"
+            r"(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)",
             re.S,
         ),
         "[REDACTED:private-key]",
@@ -49,10 +65,19 @@ _RULES: tuple[_Rule, ...] = (
             r"|gh[pousr]_[A-Za-z0-9]{20,}"  # GitHub tokens
             r"|github_pat_[A-Za-z0-9_]{20,}"
             r"|glpat-[A-Za-z0-9_-]{16,}"  # GitLab
-            r"|xox[abprs]-[A-Za-z0-9-]{10,}"  # Slack
+            r"|(?:xox[abeprs]|xapp)-[A-Za-z0-9-]{10,}"  # Slack
             r"|AIza[0-9A-Za-z_-]{30,}"  # Google
             r"|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"  # Stripe
             r"|npm_[A-Za-z0-9]{30,}"
+            r"|(?:shp(?:at|ca|pa|ss)_|do[opr]_v1_|sq0\w{3}-|pypi-A|dckr_pat_|lin_api_|glsa_"
+            r"|hvs\.|figd_|sbp_|whsec_)(?=[\w-]*\d)[A-Za-z0-9_-]{22,}"
+            # prefixes that also start ordinary names: the exact shape
+            r"|(?:(?:dapi|SK)[0-9a-f]{32}|key-[0-9a-z]{32})\b"  # Databricks, Twilio, Mailgun
+            r"|re_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}"  # Resend
+            r"|pat-[a-z]{2}\d-[0-9a-f-]{30,}"  # HubSpot
+            r"|AGE-SECRET-KEY-1[A-Z0-9]{20,}"
+            r"|GOCSPX-[A-Za-z0-9_-]{16,}"
+            r"|\d{8,10}:AA[A-Za-z0-9_-]{30,}"  # Telegram
             r"|hf_[A-Za-z0-9]{30,}"
             r")"
         ),
@@ -74,23 +99,33 @@ _RULES: tuple[_Rule, ...] = (
     ),
     (
         "bearer",
-        re.compile(r"(?i)\b(bearer|basic)\s+(?!\[REDACTED)[A-Za-z0-9._~+/=-]{8,}"),
+        # "basic authentication", "bearer tokens" are prose: a credential is no plain word
+        re.compile(
+            r"\b((?i:bearer|basic))\s+(?!\[REDACTED)(?![A-Za-z]?[a-z-]+[.,;:]?(?:\s|$))"
+            r"[A-Za-z0-9._~+/=-]{8,}"
+        ),
         r"\1 [REDACTED:token]",
     ),
     (
         "url-credentials",
         # also password-only: ``redis://:hunter2@host``
-        re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^\s/:@]*:[^\s/@]+@"),
+        re.compile(
+            # an unescaped "/" in the password; `host:8080/x@y` is a port and a path
+            r"(?i)\b([a-z][a-z0-9+.-]{0,30}://)[^\s/:@]{0,200}:(?:[^\s/@]{1,500}|(?!\d+/)[^\s/@]{1,500}/[^\s@]{0,500})@"
+        ),
         r"\1[REDACTED:credentials]@",
     ),
     (
         "user-flag",
-        re.compile(r"(?<![\w-])(-u|--user)(\s+|=)[\"']?[^\s:\"']+:[^\s\"']+"),
+        re.compile(r"(?<![\w-])(-u|--user)(\s*|=)[\"']?[^\s:\"'=-][^\s:\"']*:[^\s\"']+"),
         r"\1\2[REDACTED:credentials]",
     ),
     (
         "cli-secret",
-        re.compile(rf"(?i)(--?(?:{_SECRET_KEY_WORDS})(?:=|\s+))(?!\[REDACTED)([^\s\"']+)"),
+        re.compile(
+            rf"(?i)(--?(?:[a-z]{{1,20}}-)?(?:{_SECRET_KEY_WORDS})(?:=|\s+))(?!{_ORDINARY}|basic\b)"
+            r"(?!\[REDACTED)(\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)"
+        ),
         r"\1[REDACTED]",
     ),
     (
@@ -118,7 +153,8 @@ _RULES: tuple[_Rule, ...] = (
         "colon-assignment",
         re.compile(
             rf"(?i)\b([\w-]{{0,60}}(?:{_SECRET_KEY_WORDS})(?:[_-](?:key|id|value|string|b64|base64|salt))?"
-            r"[\"']?\s*:\s*[\"']?)"
+            # `auth: handle expired sessions` is prose
+            rf"[\"']?\s*:\s*[\"']?)(?!(?<=auth: )[a-z]+(?:\s|$))(?!{_ORDINARY}|{_CODE})"
             r"(?!\[REDACTED)([^\s\"',;]{4,})"
         ),
         r"\1[REDACTED]",
@@ -127,17 +163,18 @@ _RULES: tuple[_Rule, ...] = (
         "assignment",
         re.compile(
             rf"(?i)\b([\w-]{{0,60}}(?:{_SECRET_KEY_WORDS})(?:[_-](?:key|id|value|string|b64|base64|salt))?"
-            r"[\"']?\s*[:=]\s*[\"']?)"
+            rf"[\"']?\s*[:=]\s*[\"']?)(?!(?<=auth: )[a-z]+(?:\s|$))(?!{_ORDINARY}|{_CODE})"
             r"(?!\[REDACTED)([^\s\"',;&]{4,})"
         ),
         r"\1[REDACTED]",
     ),
     (
         # `SECRET_KEY_BASE="two words"`, `SIGNING_KEY=hunter2`: an environment-style name
-        # with SECRET, TOKEN, PASSWORD, PASSWD or KEY anywhere in it
+        # with SECRET, TOKEN, PASSWORD, PASSWD or KEY as a word of it (not `KEYBOARD`)
         "env-quoted",
         re.compile(
-            r"\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY)[A-Z0-9_]*=)([\"'])"
+            r"\b((?:[A-Z0-9_]{0,60}(?:SECRET|TOKEN|PASSWORD|PASSWD)S?(?:KEY)?|(?:[A-Z0-9_]{0,60}_)?KEYS?)"
+            r"\d*(?:_[A-Z0-9_]{0,60})?=)([\"'])"
             r"(?!\[REDACTED)[^\"'\n]{4,}\2"
         ),
         r"\1\2[REDACTED]\2",
@@ -145,10 +182,71 @@ _RULES: tuple[_Rule, ...] = (
     (
         "env-assignment",
         re.compile(
-            r"\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY)[A-Z0-9_]*=)"
-            r"(?![\"']?\[REDACTED)(?![\"'$])([^\s\"',;&]{4,})"
+            r"\b((?:[A-Z0-9_]{0,60}(?:SECRET|TOKEN|PASSWORD|PASSWD)S?(?:KEY)?|(?:[A-Z0-9_]{0,60}_)?KEYS?)"
+            r"\d*(?:_[A-Z0-9_]{0,60})?=)"
+            rf"(?!{_ORDINARY}|{_CODE})(?![\"']?\[REDACTED)(?![\"'$])([^\s\"',;&]{{4,}})"
         ),
         r"\1[REDACTED]",
+    ),
+    (
+        # `{\\"password\\":\\"hunter2\\"}`: JSON inside a quoted shell string
+        "escaped-json",
+        re.compile(
+            rf"(?i)([\w-]{{0,60}}(?:{_SECRET_KEY_WORDS})[\w-]{{0,20}}\\+[\"']\s*:\s*\\+[\"'])"
+            r"(?!\[REDACTED)[^\"'\\\n]{4,}"
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        # `'password' => 'x'`, `secret_key_base: x`, `api key: x`, `ADMIN_PW=x`
+        "config-assignment",
+        re.compile(
+            rf"(?i)\b((?:[\w-]{{0,60}}(?:{_SECRET_KEY_WORDS})\w{{0,20}}[\"']?\s*=>"
+            rf"|\w{{0,60}}(?:secret|private)_key\w{{0,20}}[\"']?\s*:|api key\s*[:=]"
+            rf"|\w{{1,60}}_pw=)\s*[\"']?)(?!\[REDACTED)([^\s\"',;]{{4,}})"
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        # `<password>x</password>`
+        "xml-element",
+        re.compile(rf"(?i)(<[\w:.-]{{0,40}}(?:{_SECRET_KEY_WORDS})>)(?!\[REDACTED)[^<\n]{{3,}}"),
+        r"\1[REDACTED]",
+    ),
+    (
+        # `<add key="ApiKey" value="x"/>`, `- name: DB_PASSWORD, value: x`
+        "xml-key-value",
+        re.compile(
+            rf"(?i)((?:key|name)=[\"'][\w:.-]{{0,40}}(?:{_SECRET_KEY_WORDS})[\w.-]{{0,20}}[\"']\s+"
+            r"value=[\"'])(?!\[REDACTED)[^\"'\n]{3,}"
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        # the tools whose secret is an argument of its own
+        "tool-secret",
+        re.compile(
+            r"(?i)(\bgh\s+secret\s+set\b[^\n|;&]*?\s(?:--body|-b)(?:\s+|=)"
+            r"|--from-literal=[\w.-]+=|\bgit\s+config\s+(?:--\w+\s+)*\S*password\s+"
+            r"|\bssh-keygen\b[^\n|;&]*?\s-N\s+|\bzip\b[^\n|;&]*?\s-P\s+"
+            r"|\bpassword for [^:\n]{1,80}:[ \t]*|\bvault\s+kv\s+put\s+\S+\s+[\w.-]+="
+            r"|\bsqlplus\s+(?:-\w+\s+)*[\w.]+/|\bjdbc:oracle:\w+:[\w.]+/|\bsudo\s+-\w*S\b[^\n|;&]*<<<\s*"
+            r"|--secret-string(?:\s+|=)|\s-(?:store|key|src|dest)(?:store)?pass\s+"
+            r"|\bset\s+(?:-\w+\s+)*(?-i:[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY))\s+(?!=)"
+            r"|\bsetx\s+\w*(?:TOKEN|SECRET|PASSWORD|KEY)\w*\s+(?!=)"
+            r"|\bConvertTo-SecureString\s+(?:-String\s+)?)"
+            r"(?!\[REDACTED)(\"[^\"\n]*\"|'[^'\n]*'|[^\s-]\S*)"
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        # `echo x | sudo -S true`
+        "sudo-stdin",
+        re.compile(
+            r"(?i)\b((?:echo|printf)\s+(?:-\w+\s+)*[\"']?)(?!\[REDACTED)([^\s|\"']+)"
+            r"([\"']?\s*\|\s*sudo\s+(?:-\w+\s+)*-\w*S)"
+        ),
+        r"\1[REDACTED]\3",
     ),
     (
         "cookie",
@@ -158,8 +256,11 @@ _RULES: tuple[_Rule, ...] = (
     (
         "connection-string",
         re.compile(
-            r"(?i)\b(AccountKey|SharedAccessKey|SharedAccessSignature|sig|signature|key|code"
-            r"|access_token|id_token|refresh_token|session|sessionid|sid)=(?!\[REDACTED)"
+            r"(?i)\b(AccountKey|SharedAccessKey|SharedAccessSignature"
+            r"|access_token|id_token|refresh_token|sessionid|sid"
+            # names that code uses too: `key=customer_id`, `session=Session()`
+            r"|(?<=[?&])(?:sig|signature|key|code|session)"
+            r"|(?:sig|signature|key|code|session)(?==(?:[^;&\s\"'()]{0,200}\d|[A-Za-z]{20,})))=(?!\[REDACTED)"
             r"([^;&\s\"']{6,})"
         ),
         r"\1=[REDACTED]",
@@ -224,7 +325,7 @@ _RULES: tuple[_Rule, ...] = (
         re.compile(
             r"(?i)\b((?:password|passwd|passphrase|pwd|pw|secret|token|api[ _-]?key"
             r"|access[ _-]?key)"
-            r"\s+(?:is|was)\s+[\"'`]?)(?!\[REDACTED)([^\s\"'`,;]{4,})"
+            rf"\s+(?:is|was)\s+[\"'`]?)(?!{_ORDINARY}|{_CODE})(?!\[REDACTED)([^\s\"'`,;]{{4,}})"
         ),
         r"\1[REDACTED]",
     ),
@@ -315,10 +416,13 @@ _BASE64_40_RE = re.compile(r"(?<![A-Za-z0-9/+=])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+
 #: Terminal control characters and invisible direction marks. Text from a transcript may
 #: contain escape sequences that clear a screen or reorder what a reader sees.
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
-#: ... and zero-width characters (U+200B-U+200F, U+2060, U+FEFF), which make two paths
-#: that look the same differ, or hide a break inside a word.
+#: ... and characters that show as nothing (zero-width, fillers, Unicode tags), which make
+#: two paths that look the same differ, hide a break inside a word, or carry hidden text.
 _CONTROL_RE = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]"
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f"
+    "\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb"
+    # tags and variation selectors: a hidden message to an agent that a reader never sees
+    "\U000e0000-\U000e0fff]"
 )
 #: A payment card number: 13 to 19 digits, unbroken or in the groups cards are printed
 #: in (4-4-4-1..7, or 4-6-5), with spaces or dashes. Only one that passes the Luhn
@@ -376,8 +480,16 @@ def _base64_sub(match: re.Match[str]) -> str:
 _ENTROPY_RE = re.compile(rf"[A-Za-z0-9+_=-]{{{ENTROPY_MIN_LENGTH},}}")
 _HOME_RES = (
     # Windows first: in C:/Users/me the POSIX rule would otherwise leave "C:~"
-    re.compile(r"\b[A-Za-z]:[\\/]Users[\\/][^\\/\s:\"'`<>|]+"),
-    re.compile(r"(?<![\w.~-])/(?:home|Users)/[^/\s:\"'`<>|]+"),
+    # (with a space in the name, `C:\\Users\\Jane Doe\\x`, where a separator ends it)
+    re.compile(
+        r"(?i)\b[A-Za-z]:(?:\\+|/)Users(?:\\+|/)"
+        r"(?:[^\\/\s:\"'`<>|]+(?: [^\\/\s:\"'`<>|]+){1,2}(?=[\\/])|[^\\/\s:\"'`<>|]+)"
+    ),
+    re.compile(r"(?<![\w.~-])(?:/mnt|/cygdrive)?/[A-Za-z]/Users/[^/\s:\"'`<>|]+"),
+    # the directory Claude Code names after a working directory
+    re.compile(r"(?<=[\\/])(?:[A-Za-z]-)?-(?:home|Users)-[A-Za-z0-9_.]+(?=-)"),
+    re.compile(r"(?i)\\\\+[\w.-]+\\+Users\\+[^\\/\s:\"'`<>|]+"),
+    re.compile(r"(?<![\w.~-])(?:/var)?/(?:home|Users)/[^/\s:\"'`<>|]+"),
     re.compile(r"(?<![\w.~-])/root(?=/|\b)"),
 )
 
@@ -429,6 +541,27 @@ def _long_token_sub(match: re.Match[str]) -> str:
     return f"[REDACTED:{len(match.group(0))} characters]"
 
 
+_KEY_END_RE = re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
+_KEY_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{8,}[\s>|]*$")
+
+
+def _mask_key_tail(text: str) -> str:
+    """Mask the rest of a private key whose first lines were cut off with the middle of a
+    long output: the base64 lines above an END line that has no BEGIN."""
+    if "PRIVATE KEY" not in text:
+        return text
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        if not _KEY_END_RE.search(line):
+            continue
+        lines[index] = _KEY_END_RE.sub("[REDACTED:private-key]", line)
+        above = index - 1
+        while above >= 0 and _KEY_LINE_RE.search(lines[above]):
+            lines[above] = _KEY_LINE_RE.sub("[REDACTED:private-key]", lines[above])
+            above -= 1
+    return "\n".join(lines)
+
+
 def redact(text: str, home: Path | str | None = None) -> str:
     """Return ``text`` with secrets, emails and home directories masked."""
     text = strip_controls(text)
@@ -437,6 +570,7 @@ def redact(text: str, home: Path | str | None = None) -> str:
     text = _LONG_TOKEN_RE.sub(_long_token_sub, text)
     for _name, pattern, replacement in _RULES:
         text = pattern.sub(replacement, text)
+    text = _mask_key_tail(text)
     text = _CARD_RE.sub(_card_sub, text)
     text = _HEX_RE.sub(_hex_sub, text)
     text = _BASE64_40_RE.sub(_base64_sub, text)

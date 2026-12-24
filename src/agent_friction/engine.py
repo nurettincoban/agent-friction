@@ -25,6 +25,7 @@ from typing import Any
 from agent_friction import (
     __version__,
     conversation,
+    costshape,
     gitsignals,
     model,
     recommend,
@@ -112,6 +113,8 @@ class AnalyzeOptions:
     #: ``include_git=False``) return an empty, valid result. A transcript path that
     #: does not exist, or a file that is no transcript, is still an error.
     allow_no_transcripts: bool = False
+    #: Called with (what is being done, how many are done, how many there are).
+    progress: Callable[[str, int, int], None] | None = None
 
     def __post_init__(self) -> None:
         # Callers of the library pass strings: `AnalyzeOptions(repo="shop")`.
@@ -166,6 +169,7 @@ def _apply_window(
         else:
             after.append(event)
     stream.events = kept
+    stream.cut_at_start = bool(before)
     stream.usage = [
         u
         for u in stream.usage
@@ -174,29 +178,143 @@ def _apply_window(
     return before, after
 
 
+#: A reply to a running `/agent-friction:*` command and nothing else ("yes, apply 1 and 3").
+#: A message with one more word may ask for work, and work must not go missing.
+_REPLY_RE = re.compile(
+    r"(?:(?:yes|yep|yeah|no|nope|ok|okay|sure|fine|go ahead|please|thanks|thank you"
+    r"|y|evet|tamam|olur|hay\u0131r|ja|nein|lgtm|looks good|to|do|yes to all"
+    r"|do (?:it|that|so)|add (?:it|that|them)|apply|skip|leave|take|all|only|just|both|none"
+    r"|everything|nothing|of|them|these|those|it|the|first|second|third|last|ones?|two|three|four|five|items?"
+    r"|numbers?|changes?|and|but|not|except|\d+)(?!\w)|[\s.,;:!#&()-])+",
+    re.I,
+)
+
+MAX_REPLY_CHARS = 200
+
+#: When runs of this tool started and ended (``None``: with the session), per session id.
+_Spans = dict[str, list[tuple[datetime, datetime | None]]]
+
+
+def _leave_out_own_runs(stream: Stream, all_spans: _Spans) -> list[datetime | None]:
+    """Take out what ran under `/agent-friction:*`; returns when each such run started.
+
+    Reading evidence about friction is not work on the repository: counted, it would add
+    a session to every "3 of 9 sessions" and pass for the sessions `compare` waits for. A
+    run lasts from its slash command, or from the call by which the agent started the skill,
+    until the human types something that is not an answer. The message behind such a call
+    may have asked for more ("... then implement refunds"), so that kind of run also ends
+    where the agent edits anything but instruction files.
+    """
+    if not any(event.starts_own_run for event in stream.events):
+        return []
+    kept: list[model.Event] = []
+    runs: list[datetime | None] = []
+    spans: list[tuple[datetime, datetime | None]] = []
+    running = asked_for_more = False
+    last: datetime | None = None
+    answered: set[str] = set()  # calls made outside such runs
+    for event in stream.events:
+        if event.starts_own_run:
+            slash = event.kind == model.USER_MESSAGE
+            if slash or not running:
+                runs.append(event.ts)
+            if not running:
+                asked_for_more = not slash
+                if event.ts is not None:
+                    spans.append((event.ts, None))
+            running = True
+            last = event.ts or last
+            continue
+        reply = len(event.text) <= MAX_REPLY_CHARS and _REPLY_RE.fullmatch(event.text)
+        idle = (
+            event.ts is not None
+            and last is not None
+            and (event.ts - last).total_seconds() > EPISODE_IDLE_SECONDS
+        )
+        last = event.ts or last
+        typed = event.kind == model.USER_MESSAGE and not event.synthetic  # not `/model`
+        if running and (
+            (typed and (idle or not reply)) or (asked_for_more and _edits_the_project(event))
+        ):
+            running = False
+            if spans and spans[-1][1] is None and event.ts is not None:
+                spans[-1] = (spans[-1][0], event.ts)
+        if running and event.call_id not in answered:
+            continue
+        if event.kind == model.TOOL_CALL:
+            answered.add(event.call_id)
+        kept.append(event)
+    all_spans.setdefault(stream.session_id, []).extend(spans)
+    # What is left of a session that did nothing else is no session.
+    works = any(event.kind == model.TOOL_CALL for event in kept)
+    stream.events = kept if works else []
+    stream.usage = [
+        u
+        for u in stream.usage
+        if u.ts is None
+        or not any(
+            start.timestamp() <= u.ts and (end is None or u.ts < end.timestamp())
+            for start, end in spans
+        )
+    ]
+    return runs
+
+
+def _edits_the_project(event: model.Event) -> bool:
+    if event.op not in (model.OP_EDIT, model.OP_WRITE) or event.kind != model.TOOL_CALL:
+        return False
+    parts = (event.path or "").replace("\\", "/").split("/")
+    return parts[-1] not in ("AGENTS.md", "CLAUDE.md", ".gitignore") and not (
+        {".agent-friction", ".claude"} & set(parts)
+    )
+
+
+def _within(stream: Stream, spans: Iterable[tuple[datetime, datetime | None]]) -> bool:
+    first = next((e.ts for e in stream.events if e.ts is not None), None)
+    return first is not None and any(
+        start <= first and (end is None or first < end) for start, end in spans
+    )
+
+
 def _load(
     files: Sequence[Path],
     since: datetime | None,
     until: datetime | None,
     unreadable: list[tuple[Path, str]] | None = None,
     untimed: list[Stream] | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
+    own_runs: list[Stream] | None = None,
 ) -> tuple[list[ParsedFile], dict[str, tuple[list[model.Event], list[model.Event]]]]:
     """Parsed files cut to the window, and each stream's events outside it (by key).
 
     Files that cannot be read are skipped and noted in ``unreadable`` with the reason.
     """
     seen: dict[str, str] = {}
+    spans: _Spans = {}
     parsed: list[ParsedFile] = []
     context: dict[str, tuple[list[model.Event], list[model.Event]]] = {}
-    for path in files:
+    for done, path in enumerate(files):
+        if progress is not None:
+            progress("reading transcript", done, len(files))
         try:
             item = parse_transcript(path, seen)
         except OSError as exc:
             if unreadable is not None:
                 unreadable.append((path, read_error(exc)))
             continue
-        bounded = since is not None or until is not None
         for stream in item.streams:
+            here = dataclasses.replace(stream)
+            started = _leave_out_own_runs(stream, spans)
+            if own_runs is not None:
+                own_runs.extend(here for ts in started if _in_window(ts, since, until))
+        parsed.append(item)
+    bounded = since is not None or until is not None
+    for item in parsed:
+        for stream in item.streams:
+            if stream.sidechain and _within(stream, spans.get(stream.session_id, ())):
+                stream.events = []  # a subagent that such a run started
+                stream.usage = []
+                continue
             if bounded and stream.events and all(e.ts is None for e in stream.events):
                 # Nobody can say when this session happened. Inside a window it would be
                 # inside every window, and a before/after pair would count it twice.
@@ -208,7 +326,8 @@ def _load(
             if (before or after) and stream.events:
                 context[stream.key] = (before, after)
         item.streams = [s for s in item.streams if s.events]
-        parsed.append(item)
+    if progress is not None:
+        progress("reading transcript", len(files), len(files))
     return parsed, context
 
 
@@ -963,6 +1082,7 @@ class _Analysis:
         self.events_elsewhere_in_repo = 0
         self._dirs_by_name: dict[str, list[str]] | None = None
         self.untimed_sessions_excluded = 0
+        self.own_runs = 0
         self.tokens = scoring.TokenIndex(())
         self.unreadable: list[tuple[Path, str]] = []
         self.third_party_events = 0
@@ -1297,7 +1417,11 @@ class _Analysis:
                 raise
             missing, files = exc, []
         untimed: list[Stream] = []
-        parsed, context = _load(files, self.since, self.until, self.unreadable, untimed)
+        own: list[Stream] = []
+        parsed, context = _load(
+            files, self.since, self.until, self.unreadable, untimed, options.progress, own
+        )
+        self.own_runs = sum(1 for s in own if self._in_repo(s))
         self.untimed_sessions_excluded = len({s.session_id for s in untimed if self._in_repo(s)})
         for item in parsed:
             # Sessions that never worked in this repo are not this repo's sessions.
@@ -1344,7 +1468,9 @@ class _Analysis:
         findings: list[Finding] = []
         dropped: list[tuple[int, float, str]] = []
         exposure: dict[tuple[str, str], set[str]] = {}
-        for stream in streams:
+        for done, stream in enumerate(streams):
+            if options.progress is not None:
+                options.progress("analysing session", done, len(streams))
             detection = signals.detect_stream(stream, ctx)
             outside = context.get(stream.key)
             if outside:
@@ -1374,6 +1500,8 @@ class _Analysis:
             )
             for kind, key, unit in detection.exposed_in:
                 self._expose(exposure, kind, key, unit)
+        if options.progress is not None:
+            options.progress("analysing session", len(streams), len(streams))
 
         sources = self._sources(parsed)
         if options.include_git:
@@ -1816,6 +1944,15 @@ class _Analysis:
                 "dropped_red_runs": len(self.dropped),
                 "dropped_minutes": round(sum(d[1] for d in self.dropped) / 60.0, 1),
                 # Corroborated corrections only; "probable" ones are listed as evidence.
+                # What humans typed, opening requests included: with none (transcripts of
+                # subagents alone) there is nothing a correction could be found in.
+                "human_messages": sum(
+                    1
+                    for s in streams
+                    if not s.sidechain
+                    for e in s.events
+                    if e.kind == model.USER_MESSAGE and not e.synthetic
+                ),
                 "corrections": counts.get(signals.USER_CORRECTION, 0),
                 "probable_corrections": counts.get(signals.PROBABLE_CORRECTION, 0),
                 "files_affected": len(by_kind[model.FILE]),
@@ -1830,11 +1967,15 @@ class _Analysis:
                 # (`cd ../other && ...`, a file under /tmp): seen, and not counted.
                 "events_outside_repo": self.events_outside_repo,
                 "events_elsewhere_in_repo": self.events_elsewhere_in_repo,
+                # `/agent-friction:*` commands: what ran under them is in no count.
+                "own_runs_excluded": self.own_runs,
                 # Calls the agent tool refused by its own rules: listed under
                 # ``agent_tool``, in none of the counts above.
                 "agent_tool_events": len(self.tool_rules),
                 "agent_tool_minutes": scoring.lost_minutes(self.tool_rules),
             },
+            # How the whole sessions spent their tokens; not friction, in no score.
+            "cost_shape": costshape.cost_shape(streams, self.clean, names=options.include_excerpts),
             "signals": [
                 {
                     "id": s.id,

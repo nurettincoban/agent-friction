@@ -85,7 +85,7 @@ by repository or time window, so `0` marks an empty, binary or foreign file.
 | `unattributed` | list | Evidence for the events counted in `totals.unattributed_events`: events that are in `friction_events` and the lost time but in no hotspot (an interrupt with no tool call to pin it on, a declined tool without a path, a correction with no file in reach, a recurring `tool-failure`). Items have the [`evidence[]`](#evidence) shape; at most 20 (`engine.MAX_UNATTRIBUTED_EVIDENCE`), chosen like a hotspot's evidence and listed chronologically, so the list can be shorter than the count. Empty when every event has a target. *Addition to the base contract.* |
 | `exposure` | object | How many sessions touched each target, friction or not. See below. *Addition to the base contract.* |
 | `paste` | object | The fixes the advice names, as text to paste (methodology, "Ready to paste"): `agents_md` (list of `{line, target, rule}`: a line for AGENTS.md or CLAUDE.md, the hotspot's path or command key, and the recommendation id) and `deny` (list of `{rule, target, would_refuse, sessions, refused_targets, other_agent_sessions}`: a Claude Code `permissions.deny` rule, and what replaying it over these sessions shows: calls it would have refused, in how many Claude Code sessions, on which files or commands (`[{target, calls}]`), and sessions of other agents that did the same, which the rule does not govern). Strongest item first; both may be empty. *Addition within schema version 1.* |
-| `conversation` | list | Only with excerpts (absent with `--no-excerpts`). What the humans said, one item per main session (subagent streams are left out) in time order: `session_id`, `source` (as in evidence), `started` (ISO-8601 UTC), `opening` (the first message, if it came before any tool call; redacted, at most 280 characters, else `""`), `tool_calls` (int), and `turns`: every later human message, every reason typed into a declined call, and every interruption, in order, each `{kind, line, timestamp, text, after}` where `kind` is `"message"`, `"declined"` or `"interrupt"`, `text` is redacted and at most 400 characters, and `after` lists the agent's last tool calls before it (at most 3, oldest first, as `"<tool> <command or repo-relative path> → <ok / exit N / declined by the human / …>"`). `after_done_claim: true` marks a message that came right after the agent said the work was done or passing, `after_question: true` one that answered the agent's question. Nothing here is classified: it lists what was said, whether or not a detector counted it. At most 200 turns in all, the newest sessions and turns kept when cut (`cut`: on a session that lost turns, how many). The HTML report does not embed this list. *Addition within schema version 1.* |
+| `conversation` | list | Only with excerpts (absent with `--no-excerpts`). What the humans said, one item per main session (subagent streams are left out) in time order: `session_id`, `source` (as in evidence), `started` (ISO-8601 UTC), `opening` (the first message, if it came before any tool call; redacted, at most 280 characters, else `""`), `tool_calls` (int), and `turns`: every later human message, every reason typed into a declined call, and every interruption, in order, each `{kind, line, timestamp, text, after}` where `kind` is `"message"`, `"declined"` or `"interrupt"`, `text` is redacted and at most 400 characters, and `after` lists the agent's last tool calls before it (at most 3, oldest first, as `"<tool> <command or repo-relative path> → <ok / exit N / declined by the human / …>"`). `after_done_claim: true` marks a message that came right after the agent said the work was done or passing, `after_question: true` one that answered the agent's question. Nothing here is classified: it lists what was said, whether or not a detector counted it. At most 400 turns in all, shared out over the sessions; refusals and interruptions, then the latest messages, are kept when cut (`cut`: on a session that lost turns, how many). The HTML report does not embed this list. *Addition within schema version 1.* |
 | `agent_tool` | list | Calls the agent tool refused by a rule of its own (Claude Code's built-in `Blocked: sleep ...`, its auto-mode classifier, a built-in safety check), one item per command, most events first: `command` (normalized key, or `null`), `events` (int), `sessions` (int), `est_minutes_lost` (float), `tokens_lost` (as on hotspots), `recommendations` (as on hotspots: the `allow-or-document-the-boundary` advice with `origin: "agent-tool"`, which quotes what the refusal says to do instead; empty under 2 events), `evidence` (the [`evidence[]`](#evidence) shape). Such a rule is the same in every repository, so these events are in no hotspot, score, signal count, total other than `agent_tool_events` / `agent_tool_minutes`, or comparison. *Addition within schema version 1.* |
 
 ### `window`
@@ -132,6 +132,7 @@ by repository or time window, so `0` marks an empty, binary or foreign file.
 | `dropped_red_runs` | Failed commands that were seen and deliberately **not** reported as friction: red runs of the development loop (red, edit, green), commands the agent was only waiting on (failed, then passed untouched), and red runs that went green after a one-off command. They are in no hotspot, signal count or `friction_events`; the number says how much was looked at and set aside. Mistyped commands are not in it: they stay events, as weak evidence. *Addition to the base contract.* |
 | `dropped_minutes` | What those runs took, from call to result, in minutes (1 decimal). A sum of run times, not lost time: it is not part of `est_minutes_lost`. *Addition to the base contract.* |
 | `corrections` | `user-correction` events: clear wording **and** corroborated by what the human named or the agent did next. A lower bound. |
+| `human_messages` | Messages humans typed, opening requests included; subagent transcripts have none. With 0, `corrections: 0` says nothing. *Addition within schema version 1.* |
 | `probable_corrections` | `probable-correction` events (wording only, or two weak cues): a separate, weak signal. Listed as evidence, never quoted, never the basis of a recommendation. |
 | `files_affected` | File hotspots before `max_hotspots` truncation. |
 | `commands_affected`, `directories_affected` | Likewise. |
@@ -141,6 +142,22 @@ by repository or time window, so `0` marks an empty, binary or foreign file.
 | `tool_failures` | `tool-failure` events: errors returned by tools that are neither file tools, search nor the shell (MCP tools, web fetches, sub-agents), for tools that failed 2+ times in the scan. They are part of `friction_events` and `unattributed_events`, never of `strong_events`; the top-level `tool_failures` list breaks the count down by tool. *Addition within schema version 1.* |
 | `events_outside_repo` | Calls that were declined, denied or failed while acting outside the repository (`cd ../other && make`, a script under `/tmp`, a file elsewhere). They are in no event, signal count or `friction_events`; the number is there so that the headline can be checked against the transcripts (methodology, "Calls that acted outside the repository"). *Addition within schema version 1.* |
 | `events_elsewhere_in_repo` | Those of `events_outside_repo` that acted elsewhere in the same git repository, when the scanned directory is a part of one (a sibling package of a monorepo, its root). 0 when the scanned directory is the repository root or git is unavailable. *Addition within schema version 1.* |
+| `own_runs_excluded` | Runs of `/agent-friction:*` (or its skill) in these sessions. What ran under them, up to the next message that asks for something else, is in no count, session or token total; a session that did nothing else is no session. *Addition within schema version 1.* |
+
+### `cost_shape`
+
+How the whole scanned sessions spent their tokens (methodology, "Cost shape"): not friction,
+and in no score. `null` when no transcript records usage. *Addition within schema version 1.*
+
+| Field | Meaning |
+| --- | --- |
+| `transcripts` | Transcripts with usage; a subagent's is counted apart from its parent's. |
+| `responses`, `median_responses` | Model responses in all of them, and the median per transcript. |
+| `median_first_context` | Median tokens given to a transcript's first response; `null` when a time window cut off every beginning. |
+| `peak_context` | The largest context of any response. |
+| `fresh`, `cache_read` | Uncached input, output and cache writes added up; cache reads. |
+| `long` | `{over_responses, transcripts, cache_read}`: transcripts with more than `over_responses` responses, and their cache reads. |
+| `groups[]` | The same fields (without `long`) per `label`: `main session`, a subagent's type, `<first word> (<type>)`, `subagent`, or `other`. Most cache reads first. |
 
 ### `exposure`
 
@@ -274,8 +291,9 @@ Each `changes[]` entry:
 | `before_exposure_sessions`, `after_exposure_sessions` | int | Sessions that touched the target on each side. |
 | `before_events_per_10_sessions`, `after_events_per_10_sessions` | number or null | The rates the verdict is based on; `null` when nothing touched it. |
 | `before_score`, `after_score` | number | Scores, for reference; verdicts follow the rates. |
-| `replaced_by` | string or null | With `replaced`: the command agents ran instead. |
-| `replacement_sessions`, `replacement_events` | int | With `replaced`: sessions that ran it afterwards, and its friction events there. |
+| `replaced_by` | string or null | With `replaced`: the command agents ran instead. With `improved`: the old command still fails where it is typed, but agents now run this advised one in more sessions, and the friction per session of the whole scan fell. |
+| `renamed_to` | string or null | With `inactive`: the same tool under another launcher (`python -m pytest` for `pytest`), which failed in the "after" scan. *Addition within schema version 1.* |
+| `replacement_sessions`, `replacement_events` | int | With `replaced_by`: sessions that ran it afterwards, and its friction events there. |
 | `guardrail_hits` | int | Events in the "after" scan that were a guardrail holding (see `guardrail_hits` on hotspots). |
 
 ## Generic transcript format

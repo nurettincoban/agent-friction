@@ -18,6 +18,7 @@ from pathlib import Path
 from agent_friction import attribution, model, scoring, signals
 from agent_friction.guidance import SETTINGS_FILES, Guidance, Mention, path_terms, typed_pieces
 from agent_friction.model import Finding
+from agent_friction.redact import redact
 
 #: A file with at least this many lines is called "large" in recommendations.
 LARGE_FILE_LINES = 800
@@ -76,6 +77,11 @@ _GENERATED_MARKER_RE = re.compile(
     r"generated (?:by|from|with) \S+"
     r")",
     re.I | re.M,
+)
+#: Formats with no comments: a rule about such a file has to be written elsewhere.
+_NO_COMMENT_SUFFIXES = (
+    *(".json", ".ipynb", ".csv", ".tsv", ".lock", ".snap", ".txt", ".geojson", ".har"),
+    *(".png", ".jpg", ".svg", ".pdf", ".xlsx", ".parquet", ".db", ".sqlite"),
 )
 #: In prose files ``#`` opens a heading, not a comment.
 _PROSE_SUFFIXES = (".md", ".markdown", ".rst", ".txt", ".adoc")
@@ -346,14 +352,54 @@ def _typed(key: str, place: str) -> str:
     return _located(key)
 
 
-#: A human's reason for declining that forbids for good ("never ..."), not one that
-#: defers ("don't, I'll do it myself", "not yet").
+#: What a ban on a command names: something the agent does. "never returns", "must not
+#: fail" and "never worked" are about the command or its result.
+_BANNED_VERBS = (
+    r"(?:run|use|push|force|commit|delete|remove|drop|touch|edit|modify|change|call|execute|do"
+    r"|deploy|publish|install|uninstall|reset|rebase|amend|merge|squash|send|start|stop|kill"
+    r"|wipe|overwrite|rm|clean|write|add|create|migrate|invoke|launch|restart|release|truncate"
+    r"|destroy|bypass|rename|move|upgrade|update|downgrade|access|connect|query|ssh|sudo|git"
+    r"|npm|checkout|stash|revert|tag|scale|apply|rewrite|again)"
+)
+#: The start of a clause, or whoever is told: "you must never", "I said never".
+_TOLD = (
+    r"(?:^|[.,;:!?()\u2013\u2014-]\s*|\b(?:you|we|should|must|please|and|agents?|claude|to|said"
+    r"|can|may|will)\s+)"
+)
+#: A human's reason for declining that forbids for good ("never push"), not one that
+#: defers ("don't, I'll do it myself", "not yet") and not a remark ("it never returns").
 _FORBIDS_RE = re.compile(
-    r"\b(?:never|must not|mustn'?t|not allowed|forbidden|(?:don'?t|do not) ever)\b", re.I
+    rf"{_TOLD}never(?:,?\s+ever)?,?\s+{_BANNED_VERBS}\b"
+    rf"|{_TOLD}(?:must\s+not|mustn'?t|(?:don'?t|do\s+not)\s+ever)\s+{_BANNED_VERBS}\b"
+    r"|\b(?:must|should)\s+(?:not|never)\s+be\s+(?:run|used|executed|called|pushed|touched|deleted|removed"
+    r"|edited|changed|dropped|deployed)\b"
+    r"|(?:^|[.,;:!?]\s*|\b(?:this|that|it|you|we|agents?|\w+ing)(?:'re|'s|\s+is|\s+are)?\s+)"
+    r"(?:strictly\s+)?(?:not\s+allowed(?!\s+to\s+be)|forbidden)\b",
+    re.I,
 )
-_DEFERS_RE = re.compile(
-    r"\b(?:yet|for now|right now|now|today|first|later|i'?ll|i will|let me)\b", re.I
+_DEFERS_RE = re.compile(r"\b(?:yet|for now|right now|later|i'?ll|i will|let me)\b", re.I)
+#: These defer only the clause they stand in: "never use npm here, it's a pnpm repo now".
+_DEFERS_CLAUSE_RE = re.compile(r"\b(?:now|today|first)\b", re.I)
+#: "never push without running the tests" forbids only some pushes.
+_CONDITION_RE = re.compile(
+    r"\b(?:without|unless|until|till|before|except|if|when|while|after|directly|straight)\b", re.I
 )
+
+
+#: A reason is a sentence or two; more than this is a pasted document.
+MAX_REASON_CHARS = 2000
+
+
+def _forbids(reason: str) -> bool:
+    """Does the reason rule the command out for good, whatever the circumstances?"""
+    reason = reason[:MAX_REASON_CHARS]
+    if _DEFERS_RE.search(reason) or _CONDITION_RE.search(reason):
+        return False
+    for match in _FORBIDS_RE.finditer(reason):
+        clause = re.split(r"[.,;!?\n]", reason[match.end() :], maxsplit=1)[0]
+        if not _DEFERS_CLAUSE_RE.search(match.group(0) + clause):
+            return True
+    return False
 
 
 def _declined_step(command: str, subjects: Sequence[str]) -> str:
@@ -541,6 +587,8 @@ class _Rules:
         self.subject_name = subject_name
         #: The hotspot's file (``""`` for a command or a directory).
         self.key = ""
+        #: Is that file written by a tool (see ``FileFacts``)?
+        self.generated = False
         self.by_signal: dict[str, list[Finding]] = {}
         for finding in findings:
             if finding.detail.get(scoring.WITHIN_BASELINE) == "1":
@@ -563,6 +611,7 @@ class _Rules:
         based_on: Sequence[str],
         already: Already | None = None,
         against: tuple[str, str, str, str, str] | None = None,
+        forbidden: tuple[str, str, str] | None = None,
         events: int | None = None,
         stated: bool = False,
         paste: Mapping[str, str] | None = None,
@@ -573,6 +622,7 @@ class _Rules:
         ``already`` is the rule's own wording for the case that the instruction files
         name what it would have suggested; any other documentable rule whose subject
         (the path, the command) is named there gets a note instead of new advice.
+        ``forbidden`` is a command and the wording for the case that the files rule it out.
         ``events`` is how many events the advice rests on (default: this hotspot's
         events of the ``based_on`` signals); ``stated`` says a human gave the reason in
         so many words, which carries the advice however few the events are.
@@ -611,6 +661,14 @@ class _Rules:
             if mentions:
                 documented = "conflict"
                 named = {}
+        if guidance is not None and forbidden is not None and not documented:
+            # The files already rule this very command out ("never `pytest`"): how to run
+            # it is the one thing nobody should write down.
+            term, title_ruled, text_ruled = forbidden
+            mentions = guidance.conflicts("", term, self.near)
+            if mentions:
+                title, detail = title_ruled, f"{_refs(mentions)} already {text_ruled}"
+                documented = "instruction"
         if documented:
             pass
         elif guidance is not None and rule_id in DOCUMENTABLE:
@@ -691,10 +749,16 @@ class _Rules:
         )
         said = ""
         # a file can carry its own comment; a command is described where it is defined
-        aside = "a comment at the top of the file" if self.key else "where the command is defined"
+        # (unless its format has none, or a tool writes it and would drop the comment)
+        places = ["AGENTS.md / CLAUDE.md"]
+        if not self.key:
+            places.append("where the command is defined")
+        elif not self.generated and not self.key.lower().endswith(_NO_COMMENT_SUFFIXES):
+            places.append("a comment at the top of the file")
+        place = places[0] + (f" (or {places[1]})" if len(places) > 1 else "")
         detail = (
             f"A human corrected the agent {here} {_in_sessions(found)}. Put the rule in "
-            f"AGENTS.md / CLAUDE.md (or {aside}) so it is read before the next attempt."
+            f"{place} so it is read before the next attempt."
         )
         if not repeated:
             detail = (
@@ -702,7 +766,7 @@ class _Rules:
                 + ("once" if len(found) == 1 else _in_sessions(found))
                 + (", each time about something else" if _differ(found) else "")
                 + ". If what they said is a standing rule rather than a one-off, put it in "
-                f"AGENTS.md / CLAUDE.md (or {aside})."
+                f"{place}."
             )
         if self.quote is not None:
             # Only unambiguous corrections are quoted: a "probable" one may be small talk.
@@ -864,10 +928,17 @@ class _Rules:
         excerpts on (the line quotes them)."""
         if self.quote is None:
             return {}
+        reasons = [f.detail["reason"] for f in found if f.detail.get("reason")]
+        if sum(1 for r in reasons if _forbids(r)) * 2 < len(reasons):
+            return {}  # one "never" among other reasons is no rule of the house
         for finding in found:
             reason = finding.detail.get("reason", "")
             step = _declined_step(finding.detail.get("command", ""), self.subjects)
-            if step and _FORBIDS_RE.search(reason) and not _DEFERS_RE.search(reason):
+            # A command that holds a secret is neither quoted nor put in a rule (a rule
+            # with the secret masked would match nothing).
+            if step and redact(step) != step:
+                continue
+            if step and _forbids(reason):
                 said = self.quote(reason.strip().rstrip("."), QUOTE_CHARS)
                 return {
                     "agents_md": f"never run {code(step)}: {said}.",
@@ -1456,10 +1527,18 @@ class _Rules:
         elif kind == signals.ENV_NETWORK:
             title = f"Say what {code(key)} can reach from where agents work"
             detail = (
-                f"{code(key)} failed {often} because a host name could not be resolved: "
-                "there is no network where agents run, or that host is not allowed. Say in "
+                f"{code(key)} failed {often} because the network was not reachable: "
+                "there is none where agents run, that host is not allowed, or it failed for a "
+                "while. Say in "
                 "AGENTS.md what is reachable and what to do instead (a mirror, a cached "
                 "copy, skipping the step), or allow the host."
+            )
+        elif kind == signals.ENV_LOCK:
+            title = f"Say what to stop before {code(key)}"
+            detail = (
+                f"{code(key)} failed {often} because a running program held a file the build "
+                "had to replace, usually the application itself, started earlier. Say in "
+                "AGENTS.md to stop it before building (and how), or build to another directory."
             )
         elif kind == signals.ENV_DISK:
             title = f"Free disk space where agents run {code(key)}"
@@ -1496,6 +1575,45 @@ class _Rules:
             "on the PATH where agents run. Install it there (a setup script, the container "
             "image), or say in AGENTS.md that it is not available and what to use instead.",
             [signals.COMMAND_FAILURE],
+        )
+        return True
+
+    def wrong_shell(self, key: str, invocation: list[Finding]) -> bool:
+        """`npm test | Select-Object -Last 20` typed into Bash: PowerShell, in the wrong shell.
+
+        Whatever ran before the same line later passed did not install a cmdlet, so this
+        comes before every rule that would credit it.
+        """
+        chained = [f for f in invocation if f.detail.get("no_and_and")]
+        if len(chained) >= MIN_EVENTS and len(chained) * 2 > len(invocation):
+            line = (
+                "the shell is Windows PowerShell 5, which has no `&&`; separate commands with "
+                "`;` or run them one by one"
+            )
+            self.add(
+                "document-the-command",
+                "Windows PowerShell has no `&&`",
+                f"{_located(key)} was refused {_in_sessions(chained)} before anything ran: the "
+                "line joined commands with `&&`, which Windows PowerShell 5 does not know "
+                f'(PowerShell 7 does). Add a line to AGENTS.md such as: "{line}".',
+                [signals.COMMAND_FAILURE],
+                events=len(chained),
+                agents_md=line + ".",
+            )
+            return True
+        missing = {f.detail.get("not_found", "") for f in invocation}
+        if len(missing) != 1 or not attribution.is_cmdlet(next(iter(missing))):
+            return False
+        name = code(next(iter(missing)))
+        line = "PowerShell commands only work in PowerShell; in Bash use `head`, `tail`, `grep`"
+        self.add(
+            "document-the-command",
+            f"{name} is PowerShell, and was typed into another shell",
+            f"{_located(key)} failed {_in_sessions(invocation)}: {name} is a PowerShell command, "
+            "and the shell it was given to does not have it. Nothing needs installing. Add a "
+            f'line to AGENTS.md such as: "{line}".',
+            [signals.COMMAND_FAILURE],
+            agents_md=line + ".",
         )
         return True
 
@@ -1651,7 +1769,9 @@ class _Rules:
         places = _top([f.detail.get("works_in", "") for f in invocation], 1)
         forms = _top([f.detail.get("works_with", "") for f in invocation], 1)
         environment = self.get(signals.COMMAND_FAILURE, "environment")
-        if names and names[0][1] >= MIN_EVENTS:
+        if len(invocation) >= MIN_EVENTS and self.wrong_shell(key, invocation):
+            pass
+        elif names and names[0][1] >= MIN_EVENTS:
             # `python: command not found`, then the same line with `python3`
             name, count = names[0]
             shown = [
@@ -1826,6 +1946,14 @@ class _Rules:
                 else f"Document how to run {_located(key)}",
                 detail,
                 [signals.COMMAND_FAILURE],
+                forbidden=(
+                    _bare(key),
+                    f"{code(_bare(key))} is ruled out, yet agents run it",
+                    f"rules it out; {_located(key)} still failed {_in_sessions(invocation)}. "
+                    "Another line will not help: refuse the command with a hook or a "
+                    "permission rule that names the one to use instead. (If that line is newer "
+                    "than these sessions, give it time first.)",
+                ),
             )
         if retries:
             longest = max(int(f.detail.get("count", "0")) for f in retries)
@@ -1889,11 +2017,19 @@ class _Rules:
         self.rejections()
         self.denials(f"{code(key)}")
         stopped = [f for f in self.get(signals.USER_INTERRUPT) if not f.detail.get("server")]
+        running = sum(1 for f in stopped if f.detail.get("running"))
+        moment = (
+            "while it was running"
+            if running == len(stopped)
+            else "during or right after running"
+            if running
+            else "right after running"
+        )
         if len(stopped) >= MIN_EVENTS:
             self.add(
                 "clarify-before-acting",
                 f"Say when agents should run {code(key)}",
-                f"Humans stopped {code(key)} while it was running {_in_sessions(stopped)}. If "
+                f"Humans stopped the agent {moment} {code(key)} {_in_sessions(stopped)}. If "
                 "it takes too long or should not be run here, say so in AGENTS.md together "
                 "with what to run instead (a narrower or faster command).",
                 [signals.USER_INTERRUPT],

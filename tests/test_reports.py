@@ -370,7 +370,9 @@ def test_not_counted_note_separates_calls_elsewhere_in_the_repository() -> None:
     assert mixed is not None
     assert "1 declined, denied, or failed call that acted elsewhere in the repository" in mixed
     assert "and 2 calls that acted outside this repository." in mixed
-    assert "events_elsewhere_in_repo" in render_html(sample_result())
+    result = sample_result()
+    result["totals"].update({"events_outside_repo": 3, "events_elsewhere_in_repo": 1})  # type: ignore[attr-defined]
+    assert mixed in render_html(result)
 
 
 def _with_thin(result: dict[str, object], path: str) -> dict[str, object]:

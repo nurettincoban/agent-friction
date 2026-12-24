@@ -593,7 +593,7 @@ def test_interrupt_attributes_to_last_tool_target(tmp_path: Path) -> None:
     shell = Session().user("go")
     shell.bash("npm run build", "…").interrupt()
     (stopped,) = detect(shell, tmp_path)  # stopping a command says nothing about the command
-    assert stopped.targets == [] and "while it was running `npm run build`" in stopped.summary
+    assert stopped.targets == [] and "right after running `npm run build`" in stopped.summary
 
     testing = Session().user("go")
     testing.edit(A).edit(B).bash("pytest", "…").interrupt()
@@ -753,7 +753,6 @@ BENIGN_FOLLOW_UPS = [
     "The test that checks that this is wrong input raises ValueError passes. Now add another",
     # one weak cue is an instruction, not a correction
     "Don't commit yet, instead show me the diff",
-    "use PaymentClient, not legacy",
     # a new task that describes a bug is not a verdict on the agent's work
     "Fix the bug where the app crashes again after login",
     "The customer says it's not working. Investigate the billing module.",
@@ -983,7 +982,7 @@ def test_only_a_command_doing_the_same_job_is_a_replacement(tmp_path: Path) -> N
     install.bash("pytest", "1 passed")
     (failure,) = detect(install, tmp_path)
     assert "recovered_by" not in failure.detail
-    assert failure.detail["fixed_by_setup"] == "pip install"
+    assert failure.detail["fixed_by_setup"] == "pip install pytest"
 
     vcs = Session().user("go")
     vcs.bash("npm test", "sh: 1: jest: not found", exit_code=127)
@@ -2463,7 +2462,7 @@ def test_a_change_made_by_a_command_is_a_change(tmp_path: Path, change: str) -> 
         # no file was seen to change: recurrence across sessions decides (see the engine)
         assert [f.detail["fixed_by_command"] for f in found] == [change.removeprefix("./")]
     elif change == "npm install left-pad":
-        assert [f.detail["fixed_by_setup"] for f in found] == ["npm install"]
+        assert [f.detail["fixed_by_setup"] for f in found] == ["npm install left-pad"]
     else:
         assert found == []  # red -> change -> green: the loop working
 
@@ -3127,7 +3126,7 @@ def test_a_background_launch_is_neither_red_nor_green(tmp_path: Path) -> None:
     # the same launches in the foreground would have closed it
     s = Session().user("go").bash("pytest -q", CONFTEST, exit_code=4)
     s.bash("pip install pyyaml", "ok").bash("pytest -q", "3 passed")
-    assert detect(s, tmp_path)[0].detail["fixed_by_setup"] == "pip install"
+    assert detect(s, tmp_path)[0].detail["fixed_by_setup"] == "pip install pyyaml"
 
 
 def test_how_a_background_command_ended_is_judged_like_a_foreground_run(tmp_path: Path) -> None:
@@ -4300,9 +4299,13 @@ def test_powershell_saying_a_path_is_not_there_is_a_path_miss(tmp_path: Path) ->
     )
     there.bash("Get-Content /etc/x", powershell_missing("Get-Content", "/etc/x"), exit_code=1)
     assert detect(there.read(A), tmp_path) == []
-    # ... and any other error of a cmdlet is still a command failing
+    # ... any other error of a cmdlet that acts is still a command failing, and one that
+    # only looks is a probe, as `cat` is
+    denied = "Publish-Module : Access to the path '/repo/src/a.py' is denied."
+    assert one("Publish-Module src", denied).signal == signals.COMMAND_FAILURE
     denied = "Get-Content : Access to the path '/repo/src/a.py' is denied."
-    assert one("Get-Content src/a.py", denied).signal == signals.COMMAND_FAILURE
+    s = Session().user("go").bash("Get-Content src/a.py", denied, exit_code=1).read(A)
+    assert detect(s, tmp_path) == []
 
 
 # ---- round 25 ------------------------------------------------------------------------
@@ -5668,6 +5671,8 @@ def test_reproaches_that_are_corrections_on_their_wording(tmp_path: Path, text: 
     [
         "Why are you using requests? We use httpx",
         "we use pnpm, not npm",
+        "use `httpx`, not `requests`",
+        "we use `httpx` instead of `requests`",
         "the tests fail now",
         "Now the build fails",
         "this doesn't compile",
